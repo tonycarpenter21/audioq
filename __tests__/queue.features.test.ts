@@ -1,0 +1,781 @@
+/**
+ * @fileoverview Tests for queue.ts playback features: Blob sources, metadata, interrupt, dedupe,
+ * playback rate, start position, seeking, repeat modes, shuffle, gaps, history, external
+ * pause/play, pause-when-hidden, loading state, muting and the debug log.
+ */
+import {
+  clearHistory,
+  createAudioQueue,
+  destroyAllChannels,
+  getAllChannelsPauseState,
+  getChannelGap,
+  getChannelVolume,
+  getCurrentAudioInfo,
+  getHistory,
+  getPlaybackRate,
+  getQueueConfig,
+  getQueueItemInfo,
+  getQueueLength,
+  getQueueSnapshot,
+  getRepeatMode,
+  isChannelMuted,
+  isChannelPaused,
+  isMuted,
+  onAudioComplete,
+  onAudioError,
+  onAudioPause,
+  onAudioResume,
+  onAudioStart,
+  onQueueChange,
+  pauseChannel,
+  pauseWithFade,
+  queueAudio,
+  removeQueuedItem,
+  resumeChannel,
+  seekBy,
+  seekTo,
+  setChannelGap,
+  setChannelMuted,
+  setChannelVolume,
+  setGlobalVolume,
+  setMuted,
+  setPlaybackRate,
+  setQueueConfig,
+  setRepeatMode,
+  setVolumeDucking,
+  shuffleQueue,
+  stopAllAudioInChannel,
+  stopCurrentAudioInChannel
+} from '../src/queue';
+import type { AudioQueue } from '../src/queue';
+import type { QueueConfig } from '../src/types';
+import {
+  DESKTOP_UA,
+  FakeAudio,
+  advance,
+  audioAt,
+  callArg,
+  flush,
+  installFakeAudio,
+  installObjectUrls,
+  removeAudioContext,
+  setPageHidden,
+  setUserAgent
+} from './helpers/fake-audio';
+
+const setup = (config: Partial<QueueConfig> = {}): AudioQueue =>
+  createAudioQueue({ logger: null, ...config });
+
+const names = (queue: AudioQueue, channel = 0): string[] =>
+  getQueueSnapshot(queue, channel)?.items.map((item) => item.fileName) ?? [];
+
+const playing = async (queue: AudioQueue, ...files: string[]): Promise<void> => {
+  for (const file of files) await queueAudio(queue, file);
+  await flush();
+};
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  installFakeAudio();
+  removeAudioContext();
+  setUserAgent(DESKTOP_UA);
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+});
+
+describe('Blob and File sources', () => {
+  test('a Blob gets an object URL that is revoked when the item is released', async () => {
+    const urls = installObjectUrls();
+    const queue = setup();
+    const item = await queueAudio(queue, new Blob(['x'], { type: 'audio/wav' }));
+    expect(urls.create).toHaveBeenCalledTimes(1);
+    expect(item.src).toMatch(/^blob:/);
+    expect(audioAt(0).src).toBe(item.src);
+    expect(urls.revoke).not.toHaveBeenCalled();
+    await flush();
+    audioAt(0).finish();
+    await flush();
+    expect(urls.revoke).toHaveBeenCalledWith(item.src);
+  });
+
+  test('a File keeps its name; a bare Blob uses metadata.title or "audio"', async () => {
+    installObjectUrls();
+    const queue = setup();
+    await queueAudio(queue, new File(['x'], 'voice note.webm'));
+    await queueAudio(queue, new Blob(['y']), 0, { metadata: { title: 'Reply 2' } });
+    await queueAudio(queue, new Blob(['z']));
+    expect(names(queue)).toEqual(['voice note.webm', 'Reply 2', 'audio']);
+  });
+
+  test('removed and stopped Blob items are revoked too', async () => {
+    const urls = installObjectUrls();
+    const queue = setup();
+    await queueAudio(queue, new Blob(['a']));
+    await queueAudio(queue, new Blob(['b']));
+    await stopAllAudioInChannel(queue);
+    expect(urls.revoke).toHaveBeenCalledTimes(2);
+  });
+
+  test('rejects values that are neither a URL nor a Blob', async () => {
+    await expect(queueAudio(setup(), {} as unknown as string)).rejects.toThrow(TypeError);
+  });
+});
+
+describe('metadata', () => {
+  test('travels with the item through handle, snapshot, info, events and history', async () => {
+    const queue = setup();
+    const metadata = { artist: 'Ada', messageId: 'm-42', title: 'Welcome' };
+    const seen: unknown[] = [];
+    onAudioStart(queue, 0, (info) => seen.push(['start', info.metadata, info.id]));
+    onAudioComplete(queue, 0, (info) => seen.push(['complete', info.metadata, info.playedMs]));
+    const item = await queueAudio(queue, '/welcome.mp3', 0, { metadata });
+    await flush();
+    expect(item.metadata).toBe(metadata);
+    expect(getQueueSnapshot(queue)?.items[0]?.metadata).toBe(metadata);
+    expect(getCurrentAudioInfo(queue)?.metadata).toBe(metadata);
+    audioAt(0).finish();
+    await flush();
+    expect(seen).toEqual([
+      ['start', metadata, item.id],
+      ['complete', metadata, 10000]
+    ]);
+    expect(getHistory(queue)[0]?.metadata).toBe(metadata);
+  });
+
+  test('is included in error events', async () => {
+    const queue = setup();
+    const errors = jest.fn();
+    onAudioError(queue, 0, errors);
+    await queueAudio(queue, '/broken.mp3', 0, { metadata: { title: 'Broken' } });
+    audioAt(0).fail(4);
+    expect(callArg(errors)).toMatchObject({ metadata: { title: 'Broken' } });
+  });
+});
+
+describe('interrupt', () => {
+  test('stops the current item, clears the channel, and plays the new one now', async () => {
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3');
+    const waiting = getQueueSnapshot(queue)?.items[1];
+    const urgent = await queueAudio(queue, '/urgent.mp3', 0, { interrupt: true });
+    expect(names(queue)).toEqual(['urgent.mp3']);
+    expect(callArg(complete)).toMatchObject({ fileName: 'a.mp3', reason: 'stopped' });
+    expect(waiting?.fileName).toBe('b.mp3');
+    await expect(urgent.started).resolves.toBe(true);
+  });
+
+  test('works on a paused channel and unpauses it', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    await queueAudio(queue, '/now.mp3', 0, { interrupt: true });
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(getCurrentAudioInfo(queue)?.fileName).toBe('now.mp3');
+  });
+});
+
+describe('dedupeMs', () => {
+  test('ignores the same source within the window', async () => {
+    const queue = setup();
+    const first = await queueAudio(queue, '/ping.mp3', 0, { dedupeMs: 1000 });
+    const second = await queueAudio(queue, '/ping.mp3', 0, { dedupeMs: 1000 });
+    expect(getQueueLength(queue)).toBe(1);
+    await expect(second.finished).resolves.toBe('skipped');
+    await expect(second.started).resolves.toBe(false);
+    expect(second.id).not.toBe(first.id);
+  });
+
+  test('allows the source again after the window and never blocks other sources', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/ping.mp3', 0, { dedupeMs: 1000 });
+    await queueAudio(queue, '/other.mp3', 0, { dedupeMs: 1000 });
+    jest.advanceTimersByTime(1001);
+    await queueAudio(queue, '/ping.mp3', 0, { dedupeMs: 1000 });
+    expect(names(queue)).toEqual(['ping.mp3', 'other.mp3', 'ping.mp3']);
+  });
+
+  test('is per channel, and relative and absolute URLs of the same file match', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/ping.mp3', 0, { dedupeMs: 1000 });
+    await queueAudio(queue, 'http://localhost/ping.mp3', 0, { dedupeMs: 1000 });
+    await queueAudio(queue, '/ping.mp3', 1, { dedupeMs: 1000 });
+    expect(getQueueLength(queue, 0)).toBe(1);
+    expect(getQueueLength(queue, 1)).toBe(1);
+  });
+
+  test('does nothing without dedupeMs', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/ping.mp3');
+    await queueAudio(queue, '/ping.mp3');
+    expect(getQueueLength(queue)).toBe(2);
+  });
+});
+
+describe('playback rate', () => {
+  test('item rate × channel rate is applied with pitch preserved', async () => {
+    const queue = setup();
+    setPlaybackRate(queue, 0, 2);
+    await queueAudio(queue, '/a.mp3', 0, { playbackRate: 0.75 });
+    expect(audioAt(0).playbackRate).toBeCloseTo(1.5);
+    expect(audioAt(0).preservesPitch).toBe(true);
+    expect(getCurrentAudioInfo(queue)?.playbackRate).toBeCloseTo(1.5);
+    expect(getQueueItemInfo(queue, 0)?.playbackRate).toBe(0.75);
+    setPlaybackRate(queue, 0, 1);
+    expect(audioAt(0).playbackRate).toBeCloseTo(0.75);
+  });
+
+  test('rates are clamped to 0.25-4 and invalid values mean 1', async () => {
+    const queue = setup();
+    setPlaybackRate(queue, 0, 10);
+    expect(getPlaybackRate(queue, 0)).toBe(4);
+    setPlaybackRate(queue, 0, 0.01);
+    expect(getPlaybackRate(queue, 0)).toBe(0.25);
+    setPlaybackRate(queue, 0, NaN);
+    expect(getPlaybackRate(queue, 0)).toBe(1);
+    expect(getPlaybackRate(queue, 9)).toBe(1);
+    await queueAudio(queue, '/a.mp3', 0, { playbackRate: Infinity });
+    expect(getQueueItemInfo(queue, 0)?.playbackRate).toBe(1);
+  });
+});
+
+describe('startAt and seeking', () => {
+  test('startAt begins playback part-way through', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/podcast.mp3', 0, { startAt: 90000 });
+    expect(audioAt(0).currentTime).toBe(90);
+  });
+
+  test('startAt is reapplied when metadata loads, but not after playback started', async () => {
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    const queue = setup();
+    await queueAudio(queue, '/podcast.mp3', 0, { startAt: 5000 });
+    const audio = audioAt(0);
+    audio.currentTime = 0;
+    audio.fire('loadedmetadata');
+    expect(audio.currentTime).toBe(5);
+    audio.startPlaying();
+    audio.currentTime = 8;
+    audio.fire('loadedmetadata');
+    expect(audio.currentTime).toBe(8);
+  });
+
+  test('startAt ignores negative and invalid values', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3', 0, { startAt: -5 });
+    await queueAudio(queue, '/b.mp3', 1, { startAt: NaN });
+    expect(audioAt(0).currentTime).toBe(0);
+    expect(audioAt(1).currentTime).toBe(0);
+  });
+
+  test('an unseekable element does not break startAt', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3', 0, { startAt: 1000, metadata: undefined });
+    const audio = audioAt(0);
+    Object.defineProperty(audio, 'currentTime', {
+      configurable: true,
+      get: () => 0,
+      set: () => {
+        throw new Error('InvalidStateError');
+      }
+    });
+    expect(() => audio.fire('loadedmetadata')).not.toThrow();
+  });
+
+  test('seekTo clamps to the duration; seekBy moves relative to now', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    expect(seekTo(queue, 0, 4000)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(4);
+    expect(seekBy(queue, 0, 15000)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(10);
+    expect(seekBy(queue, 0, -30000)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(0);
+  });
+
+  test('seeking without an item or with an invalid position does nothing', async () => {
+    const queue = setup();
+    expect(seekTo(queue, 0, 1000)).toBe(false);
+    expect(seekBy(queue, 0, 1000)).toBe(false);
+    await playing(queue, '/a.mp3');
+    expect(seekTo(queue, 0, NaN)).toBe(false);
+    expect(seekBy(queue, 0, Infinity)).toBe(false);
+  });
+
+  test('seekTo works before the duration is known', async () => {
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    const queue = setup();
+    await queueAudio(queue, '/live.mp3');
+    expect(seekTo(queue, 0, 3000)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(3);
+  });
+});
+
+describe('repeat modes', () => {
+  test('"one" replays the current item, reporting each play-through', async () => {
+    const queue = setup();
+    const starts = jest.fn();
+    const completes = jest.fn();
+    onAudioStart(queue, 0, starts);
+    onAudioComplete(queue, 0, completes);
+    setRepeatMode(queue, 0, 'one');
+    await playing(queue, '/loop.mp3', '/next.mp3');
+    audioAt(0).finish();
+    await flush();
+    expect(names(queue)).toEqual(['loop.mp3', 'next.mp3']);
+    expect(audioAt(0).playCalls).toBe(2);
+    expect(audioAt(0).currentTime).toBe(0);
+    expect(callArg(completes)).toMatchObject({ reason: 'ended', remainingInQueue: 1 });
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(getHistory(queue)).toHaveLength(1);
+  });
+
+  test('"all" moves each finished item to the end so the queue cycles', async () => {
+    const queue = setup();
+    setRepeatMode(queue, 0, 'all');
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    expect(names(queue)).toEqual(['b.mp3', 'a.mp3']);
+    FakeAudio.instances.find((audio) => audio.src.endsWith('b.mp3'))?.finish();
+    await flush();
+    expect(names(queue)).toEqual(['a.mp3', 'b.mp3']);
+  });
+
+  test('"all" keeps a Blob item playable across cycles and revokes its URL once', async () => {
+    const urls = installObjectUrls();
+    const queue = setup();
+    setRepeatMode(queue, 0, 'all');
+    await queueAudio(queue, new Blob(['a']));
+    await flush();
+    audioAt(0).finish();
+    await flush();
+    expect(urls.revoke).not.toHaveBeenCalled();
+    expect(getQueueLength(queue)).toBe(1);
+    setRepeatMode(queue, 0, 'off');
+    audioAt(1).finish();
+    await flush();
+    expect(urls.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  test('"all" does not repeat stopped or failed items', async () => {
+    const queue = setup();
+    setRepeatMode(queue, 0, 'all');
+    await playing(queue, '/a.mp3', '/b.mp3');
+    await stopCurrentAudioInChannel(queue);
+    expect(names(queue)).toEqual(['b.mp3']);
+  });
+
+  test('validates the mode and reports the default', () => {
+    const queue = setup();
+    expect(getRepeatMode(queue, 3)).toBe('off');
+    expect(() => setRepeatMode(queue, 0, 'sometimes' as 'one')).toThrow(RangeError);
+    setRepeatMode(queue, 3, 'all');
+    expect(getRepeatMode(queue, 3)).toBe('all');
+  });
+});
+
+describe('shuffleQueue', () => {
+  test('shuffles waiting items only, reproducibly with a custom random source', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3', '/d.mp3');
+    const values = [0.9, 0.1, 0.5];
+    const result = await shuffleQueue(queue, 0, () => values.shift() ?? 0);
+    expect(result.success).toBe(true);
+    expect(names(queue)[0]).toBe('a.mp3');
+    expect([...names(queue)].sort()).toEqual(['a.mp3', 'b.mp3', 'c.mp3', 'd.mp3']);
+    expect(names(queue)).toEqual(['a.mp3', 'c.mp3', 'b.mp3', 'd.mp3']);
+  });
+
+  test('with Math.random keeps every item', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3', '/d.mp3', '/e.mp3');
+    await shuffleQueue(queue);
+    expect([...names(queue)].sort()).toEqual(['a.mp3', 'b.mp3', 'c.mp3', 'd.mp3', 'e.mp3']);
+  });
+
+  test('short queues and unknown channels are fine', async () => {
+    const queue = setup();
+    expect((await shuffleQueue(queue, 7)).updatedQueue?.totalItems).toBe(0);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    const changes = jest.fn();
+    onQueueChange(queue, 0, changes);
+    await shuffleQueue(queue);
+    expect(changes).not.toHaveBeenCalled();
+  });
+});
+
+describe('gaps between items', () => {
+  test('the next item waits gapMs before starting', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 2000);
+    expect(getChannelGap(queue, 0)).toBe(2000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    expect(audioAt(1).playCalls).toBe(0);
+    await advance(1999, 500);
+    expect(audioAt(1).playCalls).toBe(0);
+    await advance(10, 10);
+    expect(audioAt(1).playCalls).toBe(1);
+  });
+
+  test('pausing during a gap keeps the channel paused; resuming waits for the gap', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 1000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    await pauseChannel(queue);
+    await advance(1500, 500);
+    expect(audioAt(1).playCalls).toBe(0);
+    await resumeChannel(queue);
+    expect(audioAt(1).playCalls).toBe(1);
+  });
+
+  test('resuming during a gap does not start early', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 1000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    await pauseChannel(queue);
+    await resumeChannel(queue);
+    expect(audioAt(1).playCalls).toBe(0);
+    await advance(1100, 100);
+    expect(audioAt(1).playCalls).toBe(1);
+  });
+
+  test('stopping clears a pending gap', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 1000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    await stopAllAudioInChannel(queue);
+    await queueAudio(queue, '/c.mp3');
+    expect(audioAt(2).playCalls).toBe(1);
+  });
+
+  test('no gap after the last item; invalid gaps are rejected', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 1000);
+    await playing(queue, '/a.mp3');
+    audioAt(0).finish();
+    await flush();
+    await queueAudio(queue, '/b.mp3');
+    expect(audioAt(1).playCalls).toBe(1);
+    expect(() => setChannelGap(queue, 0, -1)).toThrow(RangeError);
+    expect(() => setChannelGap(queue, 0, NaN)).toThrow(RangeError);
+    expect(getChannelGap(queue, 5)).toBe(0);
+  });
+});
+
+describe('history', () => {
+  test('records finished items with reason and played time, oldest first', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3');
+    audioAt(0).finish();
+    await flush();
+    audioAt(1).currentTime = 2.5;
+    await stopCurrentAudioInChannel(queue);
+    const history = getHistory(queue);
+    expect(history.map((entry) => [entry.fileName, entry.reason, entry.playedMs])).toEqual([
+      ['a.mp3', 'ended', 10000],
+      ['b.mp3', 'stopped', 2500]
+    ]);
+    expect(history[0]).toMatchObject({ channelNumber: 0, src: 'http://localhost/a.mp3' });
+    expect(typeof history[0]?.finishedAt).toBe('number');
+  });
+
+  test('keeps at most historySize entries; 0 disables it', async () => {
+    const queue = setup({ historySize: 2 });
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3', '/d.mp3');
+    for (let i = 0; i < 3; i++) await stopCurrentAudioInChannel(queue);
+    expect(getHistory(queue).map((entry) => entry.fileName)).toEqual(['b.mp3', 'c.mp3']);
+    const off = setup({ historySize: 0 });
+    await playing(off, '/a.mp3');
+    await stopCurrentAudioInChannel(off);
+    expect(getHistory(off)).toEqual([]);
+  });
+
+  test('errors and stopAll are recorded; removed items are not', async () => {
+    const queue = setup();
+    await playing(queue, '/bad.mp3', '/b.mp3', '/c.mp3');
+    audioAt(0).fail(3);
+    await removeQueuedItem(queue, 1);
+    await stopAllAudioInChannel(queue);
+    expect(getHistory(queue).map((entry) => [entry.fileName, entry.reason])).toEqual([
+      ['bad.mp3', 'error'],
+      ['b.mp3', 'stopped']
+    ]);
+  });
+
+  test('getHistory returns a copy; clearHistory empties it; unknown channels are empty', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    await stopCurrentAudioInChannel(queue);
+    getHistory(queue).pop();
+    expect(getHistory(queue)).toHaveLength(1);
+    clearHistory(queue);
+    expect(getHistory(queue)).toEqual([]);
+    expect(getHistory(queue, 9)).toEqual([]);
+    clearHistory(queue, 9);
+  });
+
+  test('validates historySize', () => {
+    expect(() => setup({ historySize: -1 })).toThrow(RangeError);
+    expect(() => setup({ historySize: 1.5 })).toThrow(RangeError);
+  });
+});
+
+describe('pauses and plays started outside audioq', () => {
+  test('with debug on, OS pauses and plays are logged as such', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    await playing(queue, '/a.mp3');
+    audioAt(0).externalPause();
+    audioAt(0).externalPlay();
+    expect(debug).toHaveBeenCalledWith(
+      'audioq [channel 0] the browser or OS paused playback (not audioq)'
+    );
+    expect(debug).toHaveBeenCalledWith(
+      'audioq [channel 0] the browser or OS resumed playback (not audioq)'
+    );
+  });
+
+  test('an OS pause marks the channel paused and emits pause; resume works afterwards', async () => {
+    const queue = setup();
+    const pauses = jest.fn();
+    onAudioPause(queue, 0, pauses);
+    await playing(queue, '/a.mp3');
+    audioAt(0).externalPause();
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(pauses).toHaveBeenCalledTimes(1);
+    await resumeChannel(queue);
+    expect(audioAt(0).playCalls).toBe(2);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('an OS play (lock screen) marks the channel playing and emits resume', async () => {
+    const queue = setup();
+    const resumes = jest.fn();
+    onAudioResume(queue, 0, resumes);
+    await playing(queue, '/a.mp3');
+    await pauseWithFade(queue, undefined, 0, 0);
+    await pauseChannel(queue);
+    audioAt(0).externalPlay();
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(resumes).toHaveBeenCalledTimes(1);
+    expect(audioAt(0).volume).toBe(1);
+  });
+
+  test('the pause browsers fire right before "ended" is not treated as a user pause', async () => {
+    const queue = setup();
+    const pauses = jest.fn();
+    onAudioPause(queue, 0, pauses);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish();
+    await flush();
+    expect(pauses).not.toHaveBeenCalled();
+    expect(getCurrentAudioInfo(queue)?.fileName).toBe('b.mp3');
+  });
+
+  test('our own pause does not produce a second pause event', async () => {
+    const queue = setup();
+    const pauses = jest.fn();
+    onAudioPause(queue, 0, pauses);
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    expect(pauses).toHaveBeenCalledTimes(1);
+  });
+
+  test('resumeChannel restarts an element the browser paused on its own', async () => {
+    const q = setup();
+    await queueAudio(q, '/a.mp3');
+    await flush();
+    audioAt(0).pause(); // browser/OS pauses the element
+    expect(getCurrentAudioInfo(q, 0)?.isPaused).toBe(true);
+    expect(isChannelPaused(q, 0)).toBe(true); // state follows the element (was inconsistent)
+    await resumeChannel(q, 0);
+    expect(audioAt(0).playCalls).toBe(2);
+  });
+});
+
+describe('pauseWhenHidden', () => {
+  test('pauses playing channels while hidden and resumes them when visible', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await playing(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3', 1);
+    await pauseChannel(queue, 1);
+    setPageHidden(true);
+    expect(getAllChannelsPauseState(queue)).toEqual([true, true]);
+    setPageHidden(false);
+    await flush();
+    expect(getAllChannelsPauseState(queue)).toEqual([false, true]);
+  });
+
+  test('a channel resumed by the user while hidden is not touched on return', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await playing(queue, '/a.mp3');
+    setPageHidden(true);
+    await resumeChannel(queue);
+    await pauseChannel(queue);
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('is off by default and can be toggled with setQueueConfig', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    setPageHidden(true);
+    expect(isChannelPaused(queue)).toBe(false);
+    setPageHidden(false);
+    setQueueConfig(queue, { pauseWhenHidden: true });
+    setQueueConfig(queue, { pauseWhenHidden: true });
+    setPageHidden(true);
+    expect(isChannelPaused(queue)).toBe(true);
+    setPageHidden(false);
+    await flush();
+    setQueueConfig(queue, { pauseWhenHidden: false });
+    setPageHidden(true);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+});
+
+describe('loading state', () => {
+  test('isLoading is true until the element has enough data', async () => {
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    expect(getCurrentAudioInfo(queue)?.isLoading).toBe(true);
+    audioAt(0).startPlaying();
+    expect(getCurrentAudioInfo(queue)?.isLoading).toBe(false);
+  });
+});
+
+describe('muting', () => {
+  test('setMuted silences everything and restores the exact volumes', async () => {
+    const queue = setup();
+    await setChannelVolume(queue, 0, 0.6);
+    await queueAudio(queue, '/a.mp3', 0, { volume: 0.5 });
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    setMuted(queue, true);
+    expect(isMuted(queue)).toBe(true);
+    expect(audioAt(0).volume).toBe(0);
+    expect(audioAt(1).volume).toBe(0);
+    expect(getChannelVolume(queue, 0)).toBe(0.6);
+    expect(getCurrentAudioInfo(queue, 0)?.volume).toBe(0);
+    expect(audioAt(0).paused).toBe(false); // muting is not pausing
+    setMuted(queue, false);
+    expect(isMuted(queue)).toBe(false);
+    expect(audioAt(0).volume).toBeCloseTo(0.3);
+    expect(audioAt(1).volume).toBeCloseTo(1);
+  });
+
+  test('items that start while muted start silent', async () => {
+    const queue = setup();
+    setMuted(queue, true);
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    expect(audioAt(0).volume).toBe(0);
+    await setGlobalVolume(queue, 0.5);
+    expect(audioAt(0).volume).toBe(0);
+    setMuted(queue, false);
+    expect(audioAt(0).volume).toBeCloseTo(0.5);
+  });
+
+  test('setChannelMuted mutes one channel and lasts across items', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3', 0);
+    await queueAudio(queue, '/b.mp3', 0);
+    await queueAudio(queue, '/c.mp3', 1);
+    await flush();
+    setChannelMuted(queue, 0, true);
+    expect(isChannelMuted(queue, 0)).toBe(true);
+    expect(isChannelMuted(queue, 1)).toBe(false);
+    expect(audioAt(0).volume).toBe(0);
+    expect(audioAt(2).volume).toBeCloseTo(1);
+    audioAt(0).finish();
+    await flush();
+    expect(audioAt(1).volume).toBe(0);
+    setChannelMuted(queue, 0, false);
+    expect(audioAt(1).volume).toBeCloseTo(1);
+  });
+
+  test('a channel can be muted before it is used; unknown channels report unmuted', () => {
+    const queue = setup();
+    expect(isChannelMuted(queue, 5)).toBe(false);
+    expect(isChannelMuted(queue)).toBe(false);
+    setChannelMuted(queue, 5, true);
+    expect(isChannelMuted(queue, 5)).toBe(true);
+    expect(() => setChannelMuted(queue, -1, true)).toThrow(RangeError);
+  });
+
+  test('ducking and fades still apply after unmuting', async () => {
+    const queue = setup();
+    setVolumeDucking(queue, { duckingVolume: 0.2, priorityChannel: 1, priorityVolume: 1 });
+    await queueAudio(queue, '/music.mp3', 0);
+    await queueAudio(queue, '/voice.mp3', 1);
+    await flush();
+    await advance(400);
+    setMuted(queue, true);
+    setMuted(queue, false);
+    expect(audioAt(0).volume).toBeCloseTo(0.2);
+  });
+
+  test('destroyAllChannels unmutes', async () => {
+    const queue = setup();
+    setMuted(queue, true);
+    await destroyAllChannels(queue);
+    expect(isMuted(queue)).toBe(false);
+  });
+});
+
+describe('debug log', () => {
+  const debugLines = (debug: jest.Mock): string[] =>
+    (debug.mock.calls as unknown[][]).map((call) => String(call[0]));
+
+  test('debug: true logs every event but progress, with channel and payload', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    await queueAudio(queue, '/a.mp3', 1);
+    await flush();
+    audioAt(0).tick(1);
+    audioAt(0).finish();
+    await flush();
+    const lines = debugLines(debug);
+    expect(lines).toContain('audioq [channel 1] queuechange');
+    expect(lines).toContain('audioq [channel 1] start');
+    expect(lines).toContain('audioq [channel 1] complete');
+    expect(lines.some((line) => line.includes('progress'))).toBe(false);
+    const complete = (debug.mock.calls as unknown[][]).find(
+      (call) => call[0] === 'audioq [channel 1] complete'
+    );
+    expect(complete?.[1]).toMatchObject({ fileName: 'a.mp3', reason: 'ended' });
+  });
+
+  test('is off by default, and can be switched on later', async () => {
+    const debug = jest.fn();
+    const queue = setup({ logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    expect(getQueueConfig(queue).debug).toBe(false);
+    await queueAudio(queue, '/a.mp3');
+    expect(debug).not.toHaveBeenCalled();
+    setQueueConfig(queue, { debug: true });
+    await queueAudio(queue, '/b.mp3');
+    expect(debugLines(debug)).toContain('audioq [channel 0] queuechange');
+  });
+
+  test('loggers without debug, and no logger, are fine', async () => {
+    await expect(
+      queueAudio(setup({ debug: true, logger: { error: jest.fn(), warn: jest.fn() } }), '/a.mp3')
+    ).resolves.toBeDefined();
+    await expect(queueAudio(setup({ debug: true, logger: null }), '/a.mp3')).resolves.toBeDefined();
+  });
+});
