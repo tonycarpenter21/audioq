@@ -267,7 +267,9 @@ await togglePauseAllWithFade();
 console.log(getFadeConfig(FadeType.Dramatic).duration);
 ```
 
-Calling a resume while a fade-out is still running cancels the pause and fades back in.
+Calling a resume while a fade-out is still running cancels the pause and fades back in from where
+the fade-out got to; a fade that starts part-way takes the matching share of its length. If the
+sound ends while it is fading out, the channel still pauses: the next item waits until you resume.
 
 When the operating system pauses audio (a phone call, unplugged headphones, the lock screen or
 Control Center), audioq notices: the channel reports as paused and `onAudioPause` fires, and a

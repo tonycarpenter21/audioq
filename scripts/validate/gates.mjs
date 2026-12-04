@@ -27,6 +27,7 @@ const ORDER = [
   'git-hygiene',
   'ci-workflow',
   'package-metadata',
+  'dev-tool-engines',
   'lockfile-sync',
   'dependency-audit',
   'license',

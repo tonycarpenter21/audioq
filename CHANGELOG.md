@@ -115,7 +115,8 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   the channel paused on the next item; skipping with `stopCurrentAudioInChannel` still plays the
   next item.
 - `resumeChannel`, `togglePauseChannel` and the fade toggles cancel a pause that is still fading
-  out.
+  out, and fade back in from where it got to (no jump in volume). A fade that starts part-way
+  takes the matching share of its length.
 - `stopAllAudio`, `destroyChannel` and `destroyAllChannels` take effect immediately, even without
   `await`; `destroyAllChannels` also resets the global volume.
 - Blocked autoplay is retried on `mousedown`, `keydown`, `pointerup` and `touchend` (the events

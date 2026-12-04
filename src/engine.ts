@@ -881,10 +881,16 @@ export class QueueEngine {
     item.loadTimer = undefined;
   }
 
+  /**
+   * Fades the channel's fade factor to `to`. A fade that starts part-way (resuming during a
+   * fade-out, or pausing during a fade-in) takes the matching share of `duration`, so it moves at
+   * the usual speed instead of slowly covering a short distance.
+   * @returns Whether the fade reached its target (false if something canceled it)
+   */
   fade(channel: Channel, to: number, duration: number, easing: EasingType): Promise<boolean> {
     channel.fadeTween?.cancel();
     const tween: Tween = startTween({
-      duration,
+      duration: duration * Math.abs(to - channel.fadeFactor),
       easing,
       from: channel.fadeFactor,
       onUpdate: (value) => {
@@ -1071,9 +1077,12 @@ export class QueueEngine {
     const head = channel.head;
     if (!head) return;
     if (!channel.paused) {
+      // Resumed while a pause is still fading out: fade back in from where it got to, rather than
+      // jumping to full volume.
       if (channel.pendingPause) {
         channel.pendingPause = false;
-        this.resetFade(channel);
+        const { curve, length } = this.resumeFadeSettings(channel, undefined, undefined);
+        void this.fade(channel, 1, length, curve);
       }
       return;
     }

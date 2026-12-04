@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
+import semver from 'semver';
 import { API_SNAPSHOT_PATH, ENTRY_POINTS, readPublicApi, readPublishedApi } from '../api.mjs';
 import { validationConfig } from '../config.mjs';
 import {
@@ -124,6 +125,39 @@ export const packageGates = [
         : fail('package.json problems', problems);
     },
     title: 'Package metadata'
+  },
+  {
+    category: 'package',
+    description:
+      'Every dev dependency runs on the oldest version of each Node line supported for ' +
+      'development (devEngines.runtime in package.json, which CI tests), so the tooling works ' +
+      'wherever CI and contributors run it.',
+    id: 'dev-tool-engines',
+    run: async () => {
+      const pkg = packageJson();
+      const supported = new semver.Range(pkg.devEngines.runtime.version);
+      // The oldest version of each supported line, e.g. 20.19.0, 22.13.0 and 24.0.0.
+      const oldest = supported.set.map((comparators) =>
+        semver.minVersion(comparators.map((comparator) => comparator.value).join(' '))
+      );
+      const problems = [];
+      for (const name of Object.keys(pkg.devDependencies ?? {})) {
+        const manifest = `node_modules/${name}/package.json`;
+        if (!exists(manifest)) continue;
+        const required = readJson(manifest).engines?.node;
+        if (typeof required !== 'string') continue;
+        const tooOld = oldest.filter((version) => !semver.satisfies(version, required));
+        if (tooOld.length > 0) {
+          problems.push(
+            `${name} needs Node ${required}, but development supports ${tooOld.join(', ')}`
+          );
+        }
+      }
+      return problems.length === 0
+        ? pass(`Every dev dependency runs on Node ${oldest.join(', ')}`)
+        : fail('Dev dependencies that need a newer Node than development supports', problems);
+    },
+    title: 'Dev tools run on supported Node versions'
   },
   {
     category: 'package',

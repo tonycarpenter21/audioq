@@ -1419,27 +1419,67 @@ describe('fades', () => {
     expect(isChannelPaused(queue)).toBe(true);
   });
 
-  test('a pause fade still pauses when the item ends during the fade (the next item waits)', async () => {
+  test('when the item ends during a pause fade, the channel pauses: the next item waits for resume', async () => {
     const q = setup();
     await queueAudio(q, '/a.mp3');
     await queueAudio(q, '/b.mp3');
     await flush();
-    void pauseWithFade(q, FadeType.Linear, 0, 800);
-    await advance(400);
-    audioAt(0).finish(); // track happens to end mid-fade
+    void pauseWithFade(q, FadeType.Linear, 0, 2000);
     await advance(1000);
+    audioAt(0).finish(); // a 1 s sound ends halfway through a 2 s fade
+    await advance(5000);
     expect(isChannelPaused(q, 0)).toBe(true);
+    expect(audioAt(1).playCalls).toBe(0); // b does not start on its own
+    await resumeChannel(q, 0);
+    await flush();
+    expect(audioAt(1).playCalls).toBe(1);
+    expect(audioAt(1).volume).toBe(1);
   });
 
-  test('resumeChannel during pauseWithFade cancels the pause', async () => {
+  test('resumeChannel during pauseWithFade cancels the pause and fades back from where it got to', async () => {
     const q = setup();
     await queueAudio(q, '/a.mp3');
     await flush();
     void pauseWithFade(q, FadeType.Linear, 0, 800);
     await advance(200);
+    const faded = audioAt(0).volume;
+    expect(faded).toBeCloseTo(0.75, 1);
     await resumeChannel(q, 0);
+    expect(audioAt(0).volume).toBeCloseTo(faded, 1); // no jump to full volume
+    await advance(100);
+    expect(audioAt(0).volume).toBeCloseTo(0.875, 1);
+    await advance(150); // a quarter of the way back takes a quarter of the 800 ms
+    expect(audioAt(0).volume).toBe(1);
     await advance(1000);
     expect(isChannelPaused(q, 0)).toBe(false);
+  });
+
+  test('resumeWithFade during pauseWithFade takes the matching share of its length', async () => {
+    const q = setup();
+    await queueAudio(q, '/a.mp3');
+    await flush();
+    void pauseWithFade(q, FadeType.Linear, 0, 800);
+    await advance(400);
+    expect(audioAt(0).volume).toBeCloseTo(0.5, 1);
+    void resumeWithFade(q, FadeType.Linear, 0, 800);
+    await advance(200);
+    expect(audioAt(0).volume).toBeCloseTo(0.75, 1);
+    await advance(250); // half the distance: about half of 800 ms
+    expect(audioAt(0).volume).toBe(1);
+  });
+
+  test('pauseWithFade during resumeWithFade fades out from where the fade-in got to', async () => {
+    const q = setup();
+    await queueAudio(q, '/a.mp3');
+    await flush();
+    await pauseChannel(q, 0);
+    void resumeWithFade(q, FadeType.Linear, 0, 800);
+    await advance(200);
+    expect(audioAt(0).volume).toBeCloseTo(0.25, 1);
+    void pauseWithFade(q, FadeType.Linear, 0, 800);
+    await advance(250); // a quarter of the distance: about a quarter of 800 ms
+    expect(audioAt(0).volume).toBe(0);
+    expect(isChannelPaused(q, 0)).toBe(true);
   });
 
   test('togglePauseWithFade twice in quick succession resumes', async () => {
