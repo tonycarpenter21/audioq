@@ -51,7 +51,8 @@ import {
   type QueueSnapshot,
   type QueuedAudio,
   type Unsubscribe,
-  type VolumeConfig
+  type VolumeConfig,
+  type WebAudioMode
 } from './types.js';
 import {
   assertChannelNumber,
@@ -476,19 +477,28 @@ export class QueueEngine {
     }
     const gain = channel.effectiveGain(this.masterGain());
     item.route = this.webAudio.connect(element, gain, channel.pan, channel.analyzer);
-    // Routed audio is controlled by the gain node; the element itself plays at full volume.
-    if (item.route) element.volume = 1;
+    // Routed audio is controlled by the gain node; the element itself plays at full volume and
+    // unmuted (it may have been muted for silence before it was routed).
+    if (item.route) {
+      element.volume = 1;
+      element.muted = false;
+    }
+  }
+
+  /** The channel's own Web Audio mode (setChannelWebAudio), or else the queue's. */
+  webAudioModeOf(channel: Channel): WebAudioMode {
+    return channel.webAudio ?? this.config.webAudio;
   }
 
   /** Panning and analyzers need Web Audio on every platform. */
   needsWebAudioFeature(channel: Channel): boolean {
     const wanted = channel.pan !== 0 || channel.analyzer !== undefined;
-    return wanted && this.config.webAudio !== 'off' && isWebAudioSupported();
+    return wanted && this.webAudioModeOf(channel) !== 'off' && isWebAudioSupported();
   }
 
   /** Volume needs Web Audio in 'force' mode, and on iOS while it is between silent and full. */
   needsWebAudioVolume(channel: Channel): boolean {
-    const mode = this.config.webAudio;
+    const mode = this.webAudioModeOf(channel);
     if (!shouldUseWebAudio(mode)) return false;
     const gain = channel.effectiveGain(this.masterGain());
     return mode === 'force' || (gain > 0 && gain < 1);
@@ -1089,7 +1099,7 @@ export class QueueEngine {
     this.resetFade(channel);
     channel.paused = false;
     channel.hiddenPause = false;
-    if (head.started && head.element && isIOSDevice()) this.reloadAtPosition(head, head.element);
+    this.prepareResume(head);
     const attempt = channel.gapTimer === undefined ? this.play(channel, head) : undefined;
     this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, head));
     if (attempt) await settleWithin(attempt, this.config.loadTimeoutMs);
@@ -1255,6 +1265,11 @@ export class QueueEngine {
     const target = Math.max(0, durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs);
     if (item.reloading) item.reloading.positionMs = target;
     else if (item.element) item.element.currentTime = target / 1000;
+  }
+
+  /** Before playing a paused item again: on iOS, reload it and seek back (see reloadAtPosition). */
+  prepareResume(item: Item): void {
+    if (item.started && item.element && isIOSDevice()) this.reloadAtPosition(item, item.element);
   }
 
   /** Positions a freshly loaded element: back to the paused point after a reload, or at startAt. */

@@ -13,7 +13,8 @@ import type {
   HistoryEntry,
   ItemOutcome,
   QueueItem,
-  RepeatMode
+  RepeatMode,
+  WebAudioMode
 } from './types.js';
 import { secondsToMs } from './utils.js';
 
@@ -143,6 +144,8 @@ export class Channel {
   analyzer: AnalyserNode | undefined = undefined;
   /** Stereo position (-1 left to 1 right); needs Web Audio routing. */
   pan: number = 0;
+  /** How this channel uses Web Audio, overriding the queue's `webAudio`; undefined follows it. */
+  webAudio: WebAudioMode | undefined = undefined;
   pendingPause: boolean = false;
   /** Channel playback speed (multiplied with each item's rate). */
   playbackRate: number = 1;

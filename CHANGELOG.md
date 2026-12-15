@@ -72,6 +72,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   the browser or OS made by itself.
 - Volume transitions (`setChannelVolume` with a duration, `transitionVolume`) wait while their
   channel is paused and continue on resume.
+- **`setChannelWebAudio(channel, mode)`** / `getChannelWebAudio(channel)`: `'auto'`, `'force'` or
+  `'off'` per channel, overriding `webAudio`. On iOS, `'force'` gives smooth fades from the start
+  (silent while locked) and `'off'` keeps lock-screen playback (no volume control).
 ### Fixed
 - Errors were handled twice per failure, scheduling duplicate retries; a failing *waiting* item
   was played on top of the current one and could evict the healthy current item; retries kept

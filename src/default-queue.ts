@@ -30,6 +30,7 @@ import type {
   RepeatMode,
   Unsubscribe,
   VolumeConfig,
+  WebAudioMode,
   WebAudioSupport
 } from './types.js';
 let defaultQueue: AudioQueue | undefined;
@@ -578,8 +579,8 @@ export const getChannelGap = (channelNumber?: number): number =>
  * Places a channel in the stereo field, from -1 (left) through 0 (center) to 1 (right). Panning
  * routes the channel's audio through Web Audio, so it works for same-origin, preloaded or
  * CORS-enabled (`crossOrigin: 'anonymous'`) audio; other audio plays centered, with a warning.
- * Ignored when `webAudio` is `'off'` and in browsers without StereoPannerNode (Safari before
- * 14.1).
+ * Ignored when the channel's Web Audio mode is `'off'` (see setChannelWebAudio) and in browsers
+ * without StereoPannerNode (Safari before 14.1).
  * @param channelNumber - Channel
  * @param pan - Position (-1 to 1; values outside are clamped)
  * @example
@@ -599,6 +600,35 @@ export const getChannelPan = (channelNumber?: number): number =>
   onQueue.getChannelPan(getDefaultAudioQueue(), channelNumber);
 
 /**
+ * Sets how one channel uses Web Audio, overriding the queue's `webAudio` setting for it. On iOS
+ * this is a trade-off per kind of sound: `'force'` routes every item through Web Audio from the
+ * moment it starts, so volume, fades and ducking are smooth, but it goes silent when the page is
+ * hidden or the phone locks (right for sound effects); `'off'` never routes, so lock-screen and
+ * background playback always work, but volume and fades are ignored on iOS (right for podcasts
+ * and music players); `'auto'` routes an item only once it needs Web Audio, which on iOS briefly
+ * stalls a playing sound at its first fade or volume change. Items already playing are routed
+ * now if the new mode needs it; an item that is already routed stays routed.
+ * @param channelNumber - Channel
+ * @param mode - `'auto'`, `'force'` or `'off'`; omit to follow the queue's `webAudio` again
+ * @example
+ * ```ts
+ * setChannelWebAudio(0, 'force'); // sound effects: smooth fades on iOS
+ * setChannelWebAudio(1, 'off'); // music: keeps playing on the lock screen
+ * ```
+ */
+export const setChannelWebAudio = (channelNumber: number, mode?: WebAudioMode): void =>
+  onQueue.setChannelWebAudio(getDefaultAudioQueue(), channelNumber, mode);
+
+/**
+ * Reads how a channel uses Web Audio: its own mode from setChannelWebAudio, or else the queue's
+ * `webAudio` setting.
+ * @param channelNumber - Channel (defaults to 0)
+ * @returns `'auto'`, `'force'` or `'off'`
+ */
+export const getChannelWebAudio = (channelNumber?: number): WebAudioMode =>
+  onQueue.getChannelWebAudio(getDefaultAudioQueue(), channelNumber);
+
+/**
  * An AnalyserNode measuring what a channel plays (after volume, fades and panning), for
  * visualizers and level meters. Read it with the standard Web Audio methods
  * (`getByteFrequencyData`, `getByteTimeDomainData`) and tune it with `fftSize` and
@@ -606,7 +636,8 @@ export const getChannelPan = (channelNumber?: number): number =>
  * same-origin, preloaded or CORS (`crossOrigin: 'anonymous'`) audio; other audio plays but reads
  * as silence. Returns the same node on every call.
  * @param channelNumber - Channel
- * @returns The analyzer, or undefined when `webAudio` is `'off'` or Web Audio is unavailable
+ * @returns The analyzer, or undefined when the channel's Web Audio mode is `'off'` (see
+ *   setChannelWebAudio) or Web Audio is unavailable
  * @example
  * ```ts
  * const analyzer = getChannelAnalyzer(0);

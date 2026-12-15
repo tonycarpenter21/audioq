@@ -179,6 +179,10 @@
     "kind": "function",
     "signature": "(channelNumber?: number | undefined) => number"
   },
+  "getChannelWebAudio": {
+    "kind": "function",
+    "signature": "(channelNumber?: number | undefined) => WebAudioMode"
+  },
   "getCrossfade": {
     "kind": "function",
     "signature": "(channelNumber?: number | undefined) => number"
@@ -475,6 +479,10 @@
     "kind": "function",
     "signature": "(channelNumber: number, volume: number, transitionDuration?: number | undefined, easing?: EasingType | undefined) => Promise<void>"
   },
+  "setChannelWebAudio": {
+    "kind": "function",
+    "signature": "(channelNumber: number, mode?: WebAudioMode | undefined) => void"
+  },
   "setCrossfade": {
     "kind": "function",
     "signature": "(channelNumber: number, crossfadeMs: number) => void"
@@ -573,7 +581,7 @@
   },
   "audioq/queue:AudioQueue": {
     "kind": "interface",
-    "signature": "{ __@audioQueueBrand@839: true }"
+    "signature": "{ __@audioQueueBrand@849: true }"
   },
   "audioq/queue:cancelAllVolumeTransitions": {
     "kind": "function",
@@ -634,6 +642,10 @@
   "audioq/queue:getChannelVolume": {
     "kind": "function",
     "signature": "(queue: AudioQueue, channelNumber?: number) => number"
+  },
+  "audioq/queue:getChannelWebAudio": {
+    "kind": "function",
+    "signature": "(queue: AudioQueue, channelNumber?: number) => WebAudioMode"
   },
   "audioq/queue:getCrossfade": {
     "kind": "function",
@@ -834,6 +846,10 @@
   "audioq/queue:setChannelVolume": {
     "kind": "function",
     "signature": "(queue: AudioQueue, channelNumber: number, volume: number, transitionDuration?: number | undefined, easing?: EasingType) => Promise<void>"
+  },
+  "audioq/queue:setChannelWebAudio": {
+    "kind": "function",
+    "signature": "(queue: AudioQueue, channelNumber: number, mode?: WebAudioMode | undefined) => void"
   },
   "audioq/queue:setCrossfade": {
     "kind": "function",

@@ -497,6 +497,19 @@ setQueueConfig({ webAudio: 'force' }); // use it everywhere
 console.log(getWebAudioSupport().reason, isIOSDevice(), isWebAudioSupported());
 ```
 
+On iOS, routing a sound that is already playing stalls it for a few hundred milliseconds, so in
+`'auto'` mode the first fade or volume change on a playing sound starts with a brief gap. Choose
+per channel instead, by kind of sound: `'force'` for sound effects (smooth fades, but silent while
+the phone is locked), `'off'` for music and podcasts (always keeps playing on the lock screen, but
+volume and fades are ignored on iOS).
+
+```ts
+setChannelWebAudio(0, 'force'); // sound effects
+setChannelWebAudio(1, 'off'); // music
+console.log(getChannelWebAudio(0)); // 'force'
+setChannelWebAudio(0); // follow setQueueConfig({ webAudio }) again
+```
+
 All Web Audio routing shares one `AudioContext`, closed by `destroyAllChannels()`.
 
 ## Configuration

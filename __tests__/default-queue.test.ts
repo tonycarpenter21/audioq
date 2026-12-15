@@ -94,6 +94,9 @@ describe('top-level functions', () => {
     expect(api.isChannelMuted(0)).toBe(true);
     api.setChannelMuted(0, false);
     api.setChannelPan(0, 0);
+    api.setChannelWebAudio(0, 'off');
+    expect(api.getChannelWebAudio(0)).toBe('off');
+    api.setChannelWebAudio(0);
     expect(api.getChannelPan(0)).toBe(0);
     expect(api.getChannelAnalyzer(0)).toBeUndefined(); // no AudioContext in this test
     api.setVolumeDucking({ duckingVolume: 0.2, priorityChannel: 1, priorityVolume: 1 });

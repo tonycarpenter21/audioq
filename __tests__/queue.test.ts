@@ -65,14 +65,17 @@ import {
   togglePauseWithFade,
   transitionVolume,
   unlockAudio,
-  seekBy
+  seekBy,
+  setChannelWebAudio,
+  getChannelWebAudio
 } from '../src/queue';
 import type {
   AudioInfo,
   AudioQueueOptions,
   QueueConfig,
   QueueSnapshot,
-  AudioErrorInfo
+  AudioErrorInfo,
+  WebAudioMode
 } from '../src/types';
 import { AudioErrorType, EasingType, FadeType } from '../src/types';
 import {
@@ -2087,6 +2090,15 @@ describe('Web Audio routing', () => {
       expect(getCurrentAudioInfo(queue, 0)?.currentTime).toBe(3000);
     });
 
+    test('resumeWithFade reloads and seeks back too', async () => {
+      const queue = await pausedAtThreeSeconds();
+      const loads = audioAt(0).loadCalls;
+      void resumeWithFade(queue, FadeType.Linear, 0, 200);
+      expect(audioAt(0).loadCalls).toBe(loads + 1);
+      audioAt(0).startPlaying();
+      expect(audioAt(0).currentTime).toBe(3);
+    });
+
     test('pausing and resuming again before the reload finishes keeps the position', async () => {
       const queue = await pausedAtThreeSeconds();
       await resumeChannel(queue, 0);
@@ -2185,6 +2197,61 @@ describe('Web Audio routing', () => {
     const queue = setup();
     await queueAudio(queue, 'https://cdn.example.com/a.mp3');
     expect(FakeAudioContext.instances).toHaveLength(0);
+  });
+
+  test('an element muted for silence is unmuted when it is routed (the gain takes over)', async () => {
+    setUserAgent(IPHONE_UA);
+    installFakeAudioContext();
+    const queue = setup({ webAudio: 'auto' });
+    await queueAudio(queue, '/a.mp3');
+    await setChannelVolume(queue, 0, 0);
+    expect(audioAt(0).muted).toBe(true);
+    await setChannelVolume(queue, 0, 0.5); // routes on iOS
+    expect((FakeAudioContext.instances[0] as FakeAudioContext).sources).toHaveLength(1);
+    expect(audioAt(0).muted).toBe(false);
+  });
+
+  describe('per channel (setChannelWebAudio)', () => {
+    test("'force' routes a channel from the start; other channels stay as plain elements", async () => {
+      setUserAgent(IPHONE_UA);
+      installFakeAudioContext();
+      const queue = setup({ webAudio: 'auto' });
+      setChannelWebAudio(queue, 0, 'force');
+      await queueAudio(queue, '/sfx.mp3', 0);
+      await queueAudio(queue, '/music.mp3', 1);
+      const context = FakeAudioContext.instances[0] as FakeAudioContext;
+      expect(context.sources).toHaveLength(1); // only channel 0, at full volume
+      expect(getChannelWebAudio(queue, 0)).toBe('force');
+      expect(getChannelWebAudio(queue, 1)).toBe('auto');
+    });
+
+    test("'off' never routes, even for a volume between 0 and 1 on iOS, panning or an analyzer", async () => {
+      setUserAgent(IPHONE_UA);
+      installFakeAudioContext();
+      const queue = setup({ webAudio: 'auto' });
+      setChannelWebAudio(queue, 0, 'off');
+      await queueAudio(queue, '/podcast.mp3', 0, { volume: 0.5 });
+      setChannelPan(queue, 0, -1);
+      expect(getChannelAnalyzer(queue, 0)).toBeUndefined();
+      expect(FakeAudioContext.instances).toHaveLength(0);
+    });
+
+    test('switching to force routes the playing item now; omitting the mode follows the queue again', async () => {
+      installFakeAudioContext();
+      const queue = setup({ webAudio: 'off' });
+      await queueAudio(queue, '/a.mp3');
+      expect(FakeAudioContext.instances).toHaveLength(0);
+      setChannelWebAudio(queue, 0, 'force');
+      expect((FakeAudioContext.instances[0] as FakeAudioContext).sources).toHaveLength(1);
+      setChannelWebAudio(queue, 0);
+      expect(getChannelWebAudio(queue, 0)).toBe('off');
+      expect(getChannelWebAudio(queue, 5)).toBe('off'); // an unused channel follows the queue
+    });
+
+    test('rejects an unknown mode', () => {
+      const queue = setup();
+      expect(() => setChannelWebAudio(queue, 0, 'always' as WebAudioMode)).toThrow(RangeError);
+    });
   });
 });
 
