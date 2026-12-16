@@ -40,7 +40,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   preserved; item rate × channel rate), `startAt` option, `setRepeatMode` (`'off' | 'one' |
   'all'`), `shuffleQueue`, `setChannelGap` (silence between items), `getHistory`/`clearHistory`
   (`historySize` config).
-- **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable).
+- **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable). Play
+  and pause act on every channel (play resumes only what pause paused); stop clears the connected
+  channel and pauses the rest; seek, next and previous act on the connected channel.
 - **Audio sprites and segments**: `endAt` option (with `startAt`; segments can loop) and
   `defineSprite(src, { name: [startMs, endMs] })` (tree-shakable). If a `startAt` seek is
   ignored (a server without HTTP Range support), it is retried when playback starts and a warning

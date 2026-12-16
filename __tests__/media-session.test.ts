@@ -6,7 +6,9 @@ import {
   isChannelPaused,
   pauseChannel,
   queueAudio,
-  setQueueConfig
+  resumeChannel,
+  setQueueConfig,
+  stopCurrentAudioInChannel
 } from '../src/queue';
 import type { AudioQueue } from '../src/queue';
 import { getDefaultAudioQueue } from '../src/default-queue';
@@ -104,7 +106,7 @@ describe('connectMediaSession', () => {
     expect(session.metadata?.init.title).toBe('chime.mp3');
   });
 
-  test('buttons control the channel', async () => {
+  test('seek, next, previous and stop control the connected channel', async () => {
     const session = installSession();
     connectMediaSession({ channel: 2, queue, seekOffsetMs: 5000 });
     await queueAudio(queue, '/a.mp3', 2);
@@ -130,6 +132,104 @@ describe('connectMediaSession', () => {
     expect(getCurrentAudioInfo(queue, 2)?.fileName).toBe('b.mp3');
     action(session, 'stop');
     expect(getQueueLength(queue, 2)).toBe(0);
+  });
+
+  test('pause pauses every playing channel, and play resumes only those', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await queueAudio(queue, '/music.mp3', 1);
+    await queueAudio(queue, '/ambience.mp3', 2);
+    await flush();
+    await pauseChannel(queue, 2);
+    action(session, 'pause');
+    expect([0, 1, 2].map((channel) => isChannelPaused(queue, channel))).toEqual([true, true, true]);
+    expect(session.playbackState).toBe('paused');
+    action(session, 'play');
+    await flush();
+    expect([0, 1, 2].map((channel) => isChannelPaused(queue, channel))).toEqual([
+      false,
+      false,
+      true
+    ]);
+    expect(session.playbackState).toBe('playing');
+  });
+
+  test('play resumes the connected channel when the controls paused nothing', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await queueAudio(queue, '/music.mp3', 1);
+    await flush();
+    await pauseChannel(queue, 0);
+    await pauseChannel(queue, 1);
+    action(session, 'play');
+    await flush();
+    expect(isChannelPaused(queue, 0)).toBe(false);
+    expect(isChannelPaused(queue, 1)).toBe(true);
+  });
+
+  test('play leaves alone a channel the app resumed and paused again', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await queueAudio(queue, '/music.mp3', 1);
+    await flush();
+    action(session, 'pause');
+    await resumeChannel(queue, 1);
+    await pauseChannel(queue, 1);
+    action(session, 'play');
+    await flush();
+    expect(isChannelPaused(queue, 0)).toBe(false);
+    expect(isChannelPaused(queue, 1)).toBe(true);
+  });
+
+  test('play leaves alone a channel that moved on to another item', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await queueAudio(queue, '/music-a.mp3', 1);
+    await queueAudio(queue, '/music-b.mp3', 1);
+    await flush();
+    action(session, 'pause');
+    await stopCurrentAudioInChannel(queue, 1);
+    await flush();
+    await pauseChannel(queue, 1);
+    action(session, 'play');
+    await flush();
+    expect(getCurrentAudioInfo(queue, 1)?.fileName).toBe('music-b.mp3');
+    expect(isChannelPaused(queue, 1)).toBe(true);
+  });
+
+  test('stop clears the connected channel and pauses the others until play', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await queueAudio(queue, '/music.mp3', 1);
+    await flush();
+    action(session, 'stop');
+    await flush();
+    expect(getQueueLength(queue, 0)).toBe(0);
+    expect(isChannelPaused(queue, 1)).toBe(true);
+    expect(session.playbackState).toBe('paused');
+    action(session, 'play');
+    await flush();
+    expect(isChannelPaused(queue, 1)).toBe(false);
+    expect(session.playbackState).toBe('playing');
+  });
+
+  test('shows playing while any channel plays', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/voice.mp3', 0);
+    await flush();
+    await pauseChannel(queue, 0);
+    expect(session.playbackState).toBe('paused');
+    await queueAudio(queue, '/music.mp3', 1);
+    await flush();
+    expect(session.playbackState).toBe('playing');
+    await pauseChannel(queue, 1);
+    expect(session.playbackState).toBe('paused');
   });
 
   test('reports position, and clears the session when the queue runs out', async () => {

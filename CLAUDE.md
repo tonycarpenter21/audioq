@@ -65,7 +65,9 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
 - An element preloaded in the background while another plays can report "playing" and never
   advance, so upcoming items are not preloaded on iOS.
 - The reported position stands still for about 100 ms shortly after a sound starts.
-- Lock-screen buttons go to `connectMediaSession`'s handlers, which control one channel.
+- iOS shows one lock-screen widget for all of a page's audio and sends its buttons to
+  `connectMediaSession`'s handlers, so play and pause act on every channel; seek, next and
+  previous act on the connected channel.
 
 ## Device testing
 

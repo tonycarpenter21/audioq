@@ -234,6 +234,12 @@ and in the browser's media hub, using the item's `metadata` (title, artist, albu
 wires up their play, pause, stop, next, previous and seek buttons. It is a separate function, so
 apps that do not use it do not ship it.
 
+The operating system shows one set of controls for all of a page's audio, so pause pauses every
+playing channel, and play resumes the channels it paused (channels your app paused stay paused).
+When the controls paused nothing, play resumes the connected channel. Stop clears the connected
+channel's queue and pauses the other channels. Seek, next and previous act on the connected
+channel, and the controls show "playing" while any channel plays.
+
 ```ts
 const disconnect = connectMediaSession({ channel: 0, seekOffsetMs: 15000 });
 await queueAudio('/episodes/42.mp3', 0, {
