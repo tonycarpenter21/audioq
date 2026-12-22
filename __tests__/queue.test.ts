@@ -2320,3 +2320,33 @@ describe('information', () => {
     expect(getCurrentAudioInfo(q)?.progress).toBe(1);
   });
 });
+
+describe('Web Audio settings reach the preloaded next item', () => {
+  beforeEach(() => installFakeAudioContext());
+  const context = (): FakeAudioContext => FakeAudioContext.instances[0] as FakeAudioContext;
+
+  test('a pan change made while it waits applies when it plays', async () => {
+    const queue = setup({ webAudio: 'auto' });
+    setChannelPan(queue, 0, -1);
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3'); // preloaded, so routed already
+    await flush();
+    setChannelPan(queue, 0, 1);
+    await stopCurrentAudioInChannel(queue, 0);
+    await flush();
+    expect(audioAt(1).playCalls).toBe(1);
+    expect(context().panners[1]?.pan.value).toBe(1);
+  });
+
+  test('an analyzer requested while it waits measures it when it plays', async () => {
+    const queue = setup({ webAudio: 'force' });
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    const analyzer = getChannelAnalyzer(queue, 0);
+    await stopCurrentAudioInChannel(queue, 0);
+    await flush();
+    expect(audioAt(1).playCalls).toBe(1);
+    expect(context().panners[1]?.connect).toHaveBeenLastCalledWith(analyzer);
+  });
+});

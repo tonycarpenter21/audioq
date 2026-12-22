@@ -23,7 +23,14 @@ import {
   stopCurrentAudioInChannel
 } from './queue.js';
 import { getDefaultAudioQueue } from './default-queue.js';
-import type { AudioInfo, AudioMetadata, AudioStartInfo, Unsubscribe } from './types.js';
+import { keepAcrossReset } from './kept-listeners.js';
+import type {
+  AudioCompleteInfo,
+  AudioInfo,
+  AudioMetadata,
+  AudioStartInfo,
+  Unsubscribe
+} from './types.js';
 
 /** Options for {@link connectMediaSession}. */
 export interface MediaSessionOptions {
@@ -226,19 +233,42 @@ const actionHandlers = (
   ]);
 };
 
-/** Keeps the session's metadata and position in step with the connected channel. */
+/**
+ * Keeps the session's metadata and position in step with the connected channel. The listeners
+ * stay through destroyAllChannels, so the controls keep working after a reset.
+ */
 const followChannel = (
   session: MediaSession,
   queue: AudioQueue,
   channel: number
 ): Unsubscribe[] => [
-  onAudioStart(queue, channel, (info) => setMetadata(session, info)),
-  onAudioResume(queue, channel, (_channel, info) => setPosition(session, info)),
-  onAudioPause(queue, channel, (_channel, info) => setPosition(session, info)),
-  onAudioProgress(queue, channel, (info) => setPosition(session, info)),
-  onAudioComplete(queue, channel, (info) => {
-    if (info.remainingInQueue === 0) session.metadata = null;
-  })
+  onAudioStart(
+    queue,
+    channel,
+    keepAcrossReset((info: AudioStartInfo) => setMetadata(session, info))
+  ),
+  onAudioResume(
+    queue,
+    channel,
+    keepAcrossReset((_channel: number, info: AudioInfo) => setPosition(session, info))
+  ),
+  onAudioPause(
+    queue,
+    channel,
+    keepAcrossReset((_channel: number, info: AudioInfo) => setPosition(session, info))
+  ),
+  onAudioProgress(
+    queue,
+    channel,
+    keepAcrossReset((info: AudioInfo) => setPosition(session, info))
+  ),
+  onAudioComplete(
+    queue,
+    channel,
+    keepAcrossReset((info: AudioCompleteInfo) => {
+      if (info.remainingInQueue === 0) session.metadata = null;
+    })
+  )
 ];
 
 /**
@@ -250,15 +280,16 @@ const followAllChannels = (
   pausedByControls: PausedByControls,
   showState: () => void
 ): Unsubscribe[] =>
-  Array.from({ length: getQueueConfig(queue).maxChannels }, (_unused, number) => [
-    onAudioStart(queue, number, showState),
-    onAudioPause(queue, number, showState),
-    onAudioResume(queue, number, () => {
+  Array.from({ length: getQueueConfig(queue).maxChannels }, (_unused, number) => {
+    const forget = keepAcrossReset((): void => {
       pausedByControls.delete(number);
       showState();
-    }),
-    onAudioComplete(queue, number, () => {
-      pausedByControls.delete(number);
-      showState();
-    })
-  ]).flat();
+    });
+    const show = keepAcrossReset((): void => showState());
+    return [
+      onAudioStart(queue, number, show),
+      onAudioPause(queue, number, show),
+      onAudioResume(queue, number, forget),
+      onAudioComplete(queue, number, forget)
+    ];
+  }).flat();

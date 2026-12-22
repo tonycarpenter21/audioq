@@ -28,8 +28,11 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   later items are not downloaded until they are close to playing.
 - `AudioCompleteInfo.reason` (`'ended' | 'stopped' | 'error'`), `QueueItem.id`,
   `AudioErrorType.AutoplayBlocked`, `crossOrigin` item option, `logger` and `maxChannels` config.
-- Dual ESM + CommonJS build with an `exports` map and `sideEffects: false` (tree-shakable).
-  About 13 KB minified and gzipped with every feature (8 KB for `queueAudio` alone), down from about 30 KB gzipped in 2.x.
+- Dual ESM + CommonJS build with an `exports` map and `sideEffects: false` (tree-shakable), and
+  declarations for each (correct types under TypeScript's `node16`/`nodenext` too). `audioq/queue`
+  also resolves in tools that ignore `exports` (Jest 27, webpack 4). When an app loads both
+  builds, they share one default queue. About 14 KB minified and gzipped with every feature (9 KB
+  for `queueAudio` alone), down from about 30 KB gzipped in 2.x.
 - **Blob and File sources**: `queueAudio(blob)` for fetched or generated audio (text-to-speech);
   object URLs are created and revoked for you.
 - **Item metadata** (`metadata` option): title, artist, artwork and any fields of your own,
@@ -39,10 +42,11 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
 - **Playback controls**: `seekTo`, `seekBy`, `setPlaybackRate`/`getPlaybackRate` (0.25-4, pitch
   preserved; item rate × channel rate), `startAt` option, `setRepeatMode` (`'off' | 'one' |
   'all'`), `shuffleQueue`, `setChannelGap` (silence between items), `getHistory`/`clearHistory`
-  (`historySize` config).
+  (`historySize` config; lowering it trims the history).
 - **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable). Play
   and pause act on every channel (play resumes only what pause paused); stop clears the connected
-  channel and pauses the rest; seek, next and previous act on the connected channel.
+  channel and pauses the rest; seek, next and previous act on the connected channel. Keeps
+  working through `destroyAllChannels()`.
 - **Audio sprites and segments**: `endAt` option (with `startAt`; segments can loop) and
   `defineSprite(src, { name: [startMs, endMs] })` (tree-shakable). If a `startAt` seek is
   ignored (a server without HTTP Range support), it is retried when playback starts and a warning
@@ -50,7 +54,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
 - **Cues**: `cues` option and `onAudioCue`/`offAudioCue` for captions, lyrics and lip-sync; ranged
   cues report enter and exit, point cues fire once; timed precisely and follow seeks.
   `parseWebVtt` turns a .vtt caption file into cues (tree-shakable).
-- **Crossfade**: `setCrossfade(channel, ms)` overlaps consecutive items.
+- **Crossfade**: `setCrossfade(channel, ms)` overlaps consecutive items. On iOS, fading needs
+  Web Audio: with `webAudio` `'auto'` or `'off'` the next item starts when the current one ends
+  (the debug log says so); `setChannelWebAudio(channel, 'force')` crossfades there too.
 - **Debug log**: `setQueueConfig({ debug: true })` logs every queue event through `logger.debug`.
 - **Visualizer data**: `getChannelAnalyzer(channel)` returns an `AnalyserNode` for frequency and
   waveform data.
@@ -61,10 +67,12 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   memory for instant, offline-capable playback; queued items use them automatically. Files
   served with a generic Content-Type get their audio type from the extension (for Safari).
 - **`createChannelStore`**: a channel's state as a store for React (`useSyncExternalStore`),
-  Svelte, Vue and Solid (tree-shakable).
+  Svelte, Vue and Solid (tree-shakable). Follows volume, muting and speed changes while paused,
+  and keeps working through `destroyAllChannels()`.
 - **OS pause/play detection**: when a phone call, unplugged headphones, the lock screen or Control
   Center pauses or plays audio, the channel state follows and pause/resume events fire.
-- **`pauseWhenHidden`** config, `isLoading` and `playbackRate` in `AudioInfo`, `id` and
+- **`pauseWhenHidden`** config (a channel the app or the lock screen paused stays paused when
+  the page shows again), `isLoading` and `playbackRate` in `AudioInfo`, `id` and
   `metadata` in every payload, `playedMs` in completion payloads.
 - `npm run validate:all`: validation gates (formatting, spelling, lint, types, tests, build,
   bundle size, API) with reports in `.validation-reports/`, run by CI on every push and pull

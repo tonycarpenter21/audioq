@@ -21,7 +21,9 @@ import {
   setChannelMuted,
   setCrossfade,
   setMuted,
+  setChannelWebAudio,
   setRepeatMode,
+  setQueueConfig,
   stopAllAudio,
   stopAllAudioInChannel
 } from '../src/queue';
@@ -30,11 +32,13 @@ import type { AudioCueInfo, QueueConfig } from '../src/types';
 import {
   DESKTOP_UA,
   FakeAudio,
+  IPHONE_UA,
   advance,
   audioAt,
   callArg,
   flush,
   installFakeAudio,
+  installFakeAudioContext,
   removeAudioContext,
   setUserAgent
 } from './helpers/fake-audio';
@@ -454,5 +458,58 @@ describe('crossfade', () => {
     expect(getCrossfade(queue, 7)).toBe(0);
     expect(() => setCrossfade(queue, 0, -1)).toThrow(RangeError);
     expect(() => setCrossfade(queue, 0, Infinity)).toThrow(RangeError);
+  });
+});
+
+describe('looping segments', () => {
+  test('a looping segment whose endAt is past the end of the file keeps looping', async () => {
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await queueAudio(queue, '/sprite.mp3', 0, { endAt: 10050, loop: true, startAt: 9000 });
+    await flush();
+    audioAt(0).finish(); // the file is 10 s long: it ends before endAt
+    await flush();
+    expect(complete).not.toHaveBeenCalled();
+    expect(getCurrentAudioInfo(queue, 0)?.fileName).toBe('sprite.mp3');
+    expect(audioAt(0).currentTime).toBe(9);
+    expect(audioAt(0).playCalls).toBe(2);
+  });
+});
+
+describe('crossfade on iOS', () => {
+  beforeEach(() => {
+    installFakeAudioContext();
+    setUserAgent(IPHONE_UA);
+  });
+
+  test('without Web Audio the next item starts when the current one ends, with a note', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    setCrossfade(queue, 0, 1000);
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    await advance(9500, 50);
+    expect(names(queue)).toEqual(['a.mp3', 'b.mp3']);
+    const notes = debug.mock.calls.filter(([line]) => String(line).includes('no crossfade'));
+    expect(notes).toEqual([
+      ['audioq [channel 0] no crossfade after a.mp3: iOS needs Web Audio to fade']
+    ]);
+    setQueueConfig(queue, { debug: false });
+    audioAt(0).finish();
+    await flush();
+    expect(names(queue)).toEqual(['b.mp3']);
+  });
+
+  test("with setChannelWebAudio 'force' the items crossfade", async () => {
+    const queue = setup();
+    setChannelWebAudio(queue, 0, 'force');
+    setCrossfade(queue, 0, 1000);
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    await advance(9500, 50);
+    expect(names(queue)).toEqual(['b.mp3']);
   });
 });

@@ -3,8 +3,8 @@
 Queue audio files on independent channels in the browser: play them in order, pause and resume
 with fades, duck background audio under a voice-over, and react to events. Playlists, audio
 sprites, captions, crossfades, preloading, lock-screen controls and visualizer data are built in,
-and it handles autoplay blocking and iOS quirks for you. Zero dependencies, about 10 KB gzipped,
-TypeScript types included.
+and it handles autoplay blocking and iOS quirks for you. Zero dependencies, about 14 KB minified
+and gzipped (9 KB for `queueAudio` alone), TypeScript types included.
 
 - 🎵 [Demo](https://tonycarpenter21.github.io/audio-queue-demo/queue-management)
 - 📚 [Docs](https://tonycarpenter21.github.io/audio-queue-docs/) (also as
@@ -43,6 +43,7 @@ create your own queues with `createAudioQueue` and use the functions of `audioq/
 names, with the queue as the first argument.
 
 ```ts
+import { getDefaultAudioQueue } from 'audioq';
 import { createAudioQueue, queueAudio, setQueueConfig } from 'audioq/queue';
 
 const sfx = createAudioQueue({ defaultMaxQueueSize: 5, dropOldestWhenFull: true });
@@ -53,7 +54,7 @@ setQueueConfig(same, { loadTimeoutMs: 10000 });
 ```
 
 A queue is an opaque value: it has no methods, so your bundler drops every function you don't
-import (`queueAudio` with a queue of your own is about 8 KB minified and gzipped).
+import (`queueAudio` with a queue of your own is about 9 KB minified and gzipped).
 
 Importing audioq has no side effects, so it is safe in server-side rendering (Next.js, Nuxt,
 SvelteKit). Audio only starts when you call `queueAudio` in the browser.
@@ -92,7 +93,7 @@ await stopCurrentAudioInChannel(); // skip to the next item
 await stopAllAudioInChannel(1); // stop channel 1 and clear its queue
 await stopAllAudio(); // stop everything
 await destroyChannel(2); // stop channel 2 and forget its listeners and settings
-await destroyAllChannels(); // reset the queue completely
+await destroyAllChannels(); // reset the queue completely (lock-screen controls and stores stay)
 ```
 
 ### Queue limits
@@ -220,7 +221,10 @@ console.log(parseVttTimestamp('01:02.500')); // 62500
 ```
 
 **Crossfade** overlaps consecutive items: near the end of each item the next starts and fades in
-while the current one fades out (at most half of an item's length).
+while the current one fades out (at most half of an item's length). iOS ignores element volume,
+so there a crossfade needs Web Audio: with `webAudio` `'auto'` (the default) or `'off'`, the next
+item starts when the current one ends; `setChannelWebAudio(channel, 'force')` crossfades on iOS
+too, at the cost of silence while the phone is locked.
 
 ```ts
 setCrossfade(0, 3000);
@@ -280,7 +284,8 @@ sound ends while it is fading out, the channel still pauses: the next item waits
 When the operating system pauses audio (a phone call, unplugged headphones, the lock screen or
 Control Center), audioq notices: the channel reports as paused and `onAudioPause` fires, and a
 play from the lock screen fires `onAudioResume`. Set `pauseWhenHidden: true` to pause playing
-channels while the page is hidden and resume them when it is visible again.
+channels while the page is hidden and resume them when it is visible again; a channel paused
+while hidden (by your app or the lock screen), or whose pause was fading out, stays paused.
 
 ## Volume
 
@@ -356,7 +361,8 @@ clearVolumeDucking();
 
 Every `on*` function returns an unsubscribe function, which removes only that listener (ideal for
 React effects). `off*(channel)` removes every listener of that kind on a channel, and
-`off*(channel, callback)` removes one.
+`off*(channel, callback)` removes one. `onAudioProgress` reports the position as it moves, and
+also fires when the current item's volume, muting or speed changes.
 
 ```ts
 const offStart = onAudioStart(0, (info) => console.log('started', info.fileName, info.duration));
@@ -407,7 +413,8 @@ console.log(extractFileName('https://cdn.example.com/a%20b.mp3')); // 'a b.mp3'
 
 `createChannelStore` turns a channel into a store with `subscribe` and `getSnapshot`. It works
 with React's `useSyncExternalStore`, is a Svelte store as is, and fits Vue or Solid in two lines.
-It only listens while subscribed and only reports visible changes.
+It only listens while subscribed and only reports visible changes (volume, muting and speed
+included, while paused too). It keeps working through `destroyAllChannels()`.
 
 ```tsx
 const music = createChannelStore(0); // once, outside components

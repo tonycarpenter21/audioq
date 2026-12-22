@@ -2,6 +2,7 @@
  * @fileoverview Minimal typed event emitter with per-channel filtering and unsubscribe handles.
  */
 
+import { isKeptAcrossReset } from './kept-listeners.js';
 import type { Unsubscribe } from './types.js';
 
 interface Registration<T> {
@@ -55,34 +56,40 @@ export class Emitter<Events extends object> {
    * @param event - Event name
    * @param channel - Channel whose listeners are removed
    * @param key - Remove only the listener registered with this key (its callback by default);
-   * omit to remove every listener on the channel
+   * omit to remove every listener on the channel (except those kept across resets)
    */
   off(event: keyof Events, channel: number, key?: unknown): void {
     const set = this.listeners.get(event);
     if (!set) return;
     for (const registration of [...set]) {
       if (registration.channel !== channel) continue;
-      if (key === undefined || registration.key === key) {
-        set.delete(registration);
-      }
+      const matches =
+        key === undefined ? !isKeptAcrossReset(registration.key) : registration.key === key;
+      if (matches) set.delete(registration);
     }
   }
 
   /**
-   * Removes every listener scoped to a channel, for all events.
+   * Removes every listener scoped to a channel, for all events, except those kept across resets.
    * @param channel - Channel to clear
    */
   clearChannel(channel: number): void {
     for (const set of this.listeners.values()) {
       for (const registration of [...set]) {
-        if (registration.channel === channel) set.delete(registration);
+        if (registration.channel === channel && !isKeptAcrossReset(registration.key)) {
+          set.delete(registration);
+        }
       }
     }
   }
 
-  /** Removes every listener. */
+  /** Removes every listener, except those kept across resets (see kept-listeners.ts). */
   clear(): void {
-    this.listeners.clear();
+    for (const set of this.listeners.values()) {
+      for (const registration of [...set]) {
+        if (!isKeptAcrossReset(registration.key)) set.delete(registration);
+      }
+    }
   }
 
   /**

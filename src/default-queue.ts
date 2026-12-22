@@ -7,6 +7,7 @@
 import * as onQueue from './queue.js';
 import { createAudioQueue } from './queue.js';
 import type { AudioQueue } from './queue.js';
+import { sharedValue } from './shared-state.js';
 import type {
   AudioCompleteCallback,
   AudioCueCallback,
@@ -33,17 +34,15 @@ import type {
   WebAudioMode,
   WebAudioSupport
 } from './types.js';
-let defaultQueue: AudioQueue | undefined;
 
 /**
  * Returns the shared queue used by the top-level functions, creating it on first use.
- * Creating it lazily keeps importing audioq free of side effects (safe for SSR).
+ * Creating it lazily keeps importing audioq free of side effects (safe for SSR). The ES module
+ * and CommonJS builds of one audioq version share it, so a page that loads both has one queue.
  * @returns The default queue
  */
-export const getDefaultAudioQueue = (): AudioQueue => {
-  defaultQueue ??= createAudioQueue();
-  return defaultQueue;
-};
+export const getDefaultAudioQueue = (): AudioQueue =>
+  sharedValue('defaultQueue', () => createAudioQueue());
 
 /**
  * Updates the configuration. Changes apply to future operations.
@@ -133,14 +132,16 @@ export const stopAllAudioInChannel = (channelNumber?: number): Promise<void> =>
 export const stopAllAudio = (): Promise<void> => onQueue.stopAllAudio(getDefaultAudioQueue());
 
 /**
- * Stops a channel, removes its listeners and forgets its settings.
+ * Stops a channel, removes its listeners and forgets its settings. Lock-screen controls
+ * (connectMediaSession) and channel stores keep following it.
  * @param channelNumber - Channel (defaults to 0)
  */
 export const destroyChannel = (channelNumber?: number): Promise<void> =>
   onQueue.destroyChannel(getDefaultAudioQueue(), channelNumber);
 
 /**
- * Destroys every channel, removes all listeners, resets global volume, muting and ducking, releases
+ * Destroys every channel, removes all listeners (lock-screen controls and channel stores keep
+ * following the queue), resets global volume, muting and ducking, releases
  * preloaded files, and closes the shared AudioContext. The queue can still be used afterwards.
  */
 export const destroyAllChannels = (): Promise<void> =>
@@ -686,7 +687,8 @@ export const clearHistory = (channelNumber?: number): void =>
   onQueue.clearHistory(getDefaultAudioQueue(), channelNumber);
 
 /**
- * Listens for progress updates of a channel's current item.
+ * Listens for progress updates of a channel's current item: its position, and changes to its
+ * volume, muting or speed.
  * @param channelNumber - Channel
  * @param callback - Listener
  * @returns Function that removes this listener

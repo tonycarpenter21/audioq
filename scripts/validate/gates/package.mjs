@@ -110,15 +110,41 @@ export const packageGates = [
       need(pkg.exports?.['.'] !== undefined, 'exports["."] is missing');
       need(pkg.exports?.['./queue'] !== undefined, 'exports["./queue"] is missing');
       for (const [subpath, target] of entryPoints(pkg)) {
-        need(Object.keys(target)[0] === 'types', `exports["${subpath}"].types must come first`);
-        need(target.import && target.require, `exports["${subpath}"] needs import and require`);
-        // TypeScript with moduleResolution "node" ignores exports and finds subpath types here.
-        const legacyTypes = pkg.typesVersions?.['*']?.[subpath.replace('./', '')]?.[0];
+        const file = subpath === '.' ? 'index' : subpath.replace('./', '');
+        // Each condition has its own declarations: TypeScript reads a .d.ts as ESM or CommonJS by
+        // the nearest package.json, so ESM types must sit in dist/esm ("type": "module").
+        const expected = {
+          import: { default: `./dist/esm/${file}.js`, types: `./dist/esm/${file}.d.ts` },
+          require: { default: `./dist/cjs/${file}.js`, types: `./dist/types/${file}.d.ts` }
+        };
+        for (const [condition, paths] of Object.entries(expected)) {
+          const actual = target[condition];
+          need(
+            actual !== undefined && Object.keys(actual)[0] === 'types',
+            `exports["${subpath}"].${condition} needs "types" first`
+          );
+          need(
+            actual?.types === paths.types && actual?.default === paths.default,
+            `exports["${subpath}"].${condition} must be ${JSON.stringify(paths)}`
+          );
+        }
+        // Tools that ignore exports (Jest 27, webpack 4, TypeScript moduleResolution "node")
+        // resolve a subpath through a folder with its own package.json.
+        if (subpath === '.') continue;
+        const stub = `${file}/package.json`;
+        const legacy = exists(stub) ? readJson(stub) : {};
         need(
-          subpath === '.' || legacyTypes === target.types,
-          `typesVersions["*"]["${subpath.replace('./', '')}"] must be ["${target.types}"]`
+          legacy.main === `../dist/cjs/${file}.js` &&
+            legacy.module === `../dist/esm/${file}.js` &&
+            legacy.types === `../dist/types/${file}.d.ts`,
+          `${stub} must point main, module and types at the ${subpath} build`
         );
+        need((pkg.files ?? []).includes(file), `files must include ${file}`);
       }
+      const version = /export const VERSION = '([^']+)'/.exec(
+        readFileSync(abs('src/shared-state.ts'), 'utf8')
+      )?.[1];
+      need(version === pkg.version, `src/shared-state.ts VERSION must be "${pkg.version}"`);
       need(pkg.scripts?.['validate:all'] !== undefined, 'scripts["validate:all"] is missing');
       return problems.length === 0
         ? pass('package.json metadata is complete')
@@ -202,7 +228,9 @@ export const packageGates = [
         pkg.main,
         pkg.module,
         pkg.types,
-        ...entryPoints(pkg).flatMap(([, target]) => Object.values(target))
+        ...entryPoints(pkg).flatMap(([, target]) =>
+          Object.values(target).flatMap((paths) => Object.values(paths))
+        )
       ];
       for (const target of targets) {
         if (typeof target === 'string' && !exists(target))
@@ -237,8 +265,35 @@ export const packageGates = [
           problems.push(`${specifier}: runtime exports without types: ${undeclared.join(', ')}`);
         count += value.esm.length;
       }
+      // Resolve each specifier by name, as a consumer does: through the exports map (Node resolves
+      // a package's own name from inside it). A map pointing at the wrong file fails here.
+      const resolved = await runInNode(`
+        import { createRequire } from 'node:module';
+        const require = createRequire(${JSON.stringify(pathToFileURL(abs('package.json')).href)});
+        const esm = await import('audioq');
+        const cjs = require('audioq');
+        console.log(JSON.stringify({
+          import: [import.meta.resolve('audioq'), import.meta.resolve('audioq/queue')],
+          require: [require.resolve('audioq'), require.resolve('audioq/queue')],
+          sharedDefaultQueue: esm.getDefaultAudioQueue() === cjs.getDefaultAudioQueue()
+        }));`);
+      if (resolved.error)
+        return fail('audioq failed to load by name', lastLines(resolved.error, 20));
+      const expectedImport = ['index', 'queue'].map(
+        (f) => pathToFileURL(abs(`dist/esm/${f}.js`)).href
+      );
+      const expectedRequire = ['index', 'queue'].map((f) => abs(`dist/cjs/${f}.js`));
+      if (JSON.stringify(resolved.value.import) !== JSON.stringify(expectedImport)) {
+        problems.push(`import resolves to ${resolved.value.import.join(', ')}`);
+      }
+      if (JSON.stringify(resolved.value.require) !== JSON.stringify(expectedRequire)) {
+        problems.push(`require resolves to ${resolved.value.require.join(', ')}`);
+      }
+      if (!resolved.value.sharedDefaultQueue) {
+        problems.push('the ESM and CommonJS builds have different default queues');
+      }
       return problems.length === 0
-        ? pass(`${count} runtime exports identical in ESM and CJS, all typed`)
+        ? pass(`${count} runtime exports identical in ESM and CJS, all typed, resolved by name`)
         : fail('Package entry points are inconsistent', problems);
     },
     title: 'Package entry points'

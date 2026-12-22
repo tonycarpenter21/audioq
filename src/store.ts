@@ -18,6 +18,7 @@ import {
   onQueueChange
 } from './queue.js';
 import { getDefaultAudioQueue } from './default-queue.js';
+import { keepAcrossReset } from './kept-listeners.js';
 import type { AudioInfo, QueueItem, Unsubscribe } from './types.js';
 import { assertChannelNumber } from './utils.js';
 
@@ -89,8 +90,8 @@ const fingerprint = ({ current, isPaused, items }: ChannelState): string =>
 /**
  * Makes a store for one channel's state. It listens to the queue only while it has subscribers,
  * and delivers a new state object only when something visible changed (position, item, pause
- * state, queue order, volume, speed). `destroyAllChannels()` removes its listeners too:
- * subscribe again afterwards.
+ * state, queue order, volume, muting, speed). It keeps following the channel through
+ * `destroyAllChannels()`.
  * @param channelNumber - Channel (defaults to 0)
  * @param queue - Queue to read (defaults to the default queue)
  * @returns The store
@@ -120,9 +121,9 @@ export const createChannelStore = (channelNumber: number = 0, queue?: AudioQueue
     return true;
   };
 
-  const notify = (): void => {
+  const notify = keepAcrossReset((): void => {
     if (refresh()) listeners.forEach((listener) => listener(state));
-  };
+  });
 
   return {
     getSnapshot: (): ChannelState => {

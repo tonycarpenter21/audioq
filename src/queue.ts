@@ -93,6 +93,8 @@ export function setQueueConfig(queue: AudioQueue, config: Partial<QueueConfig>):
   const engine = engineOf(queue);
   engine.config = mergeQueueConfig(engine.config, config);
   engine.syncVisibilityListener();
+  const historySize = engine.config.historySize;
+  engine.channels.forEach((channel) => channel.trimHistory(historySize));
 }
 
 /**
@@ -227,7 +229,8 @@ export async function stopAllAudio(queue: AudioQueue): Promise<void> {
 }
 
 /**
- * Stops a channel, removes its listeners and forgets its settings.
+ * Stops a channel, removes its listeners and forgets its settings. Lock-screen controls
+ * (connectMediaSession) and channel stores keep following it.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel (defaults to 0)
  */
@@ -237,7 +240,8 @@ export async function destroyChannel(queue: AudioQueue, channelNumber: number = 
 }
 
 /**
- * Destroys every channel, removes all listeners, resets global volume, muting and ducking, releases
+ * Destroys every channel, removes all listeners (lock-screen controls and channel stores keep
+ * following the queue), resets global volume, muting and ducking, releases
  * preloaded files, and closes the shared AudioContext. The queue can still be used afterwards.
  * @param queue - Queue made with createAudioQueue()
  */
@@ -460,7 +464,10 @@ export async function pauseWithFade(
 ): Promise<void> {
   const engine = engineOf(queue);
   const channel = engine.existing(channelNumber);
-  if (!channel?.head || channel.paused) return;
+  if (!channel?.head) return;
+  // An explicit pause replaces a pause made because the page was hidden.
+  channel.hiddenPause = false;
+  if (channel.paused) return;
   const preset = getFadeConfig(fadeType);
   channel.lastFade = { duration, fadeType };
   channel.pendingPause = true;
@@ -627,6 +634,7 @@ export async function setChannelVolume(
   if (channel.paused) tween.hold();
   await tween.done;
   if (channel.volumeTween === tween) channel.volumeTween = undefined;
+  engine.announceChange([channel]);
 }
 
 /**
@@ -708,6 +716,7 @@ export async function setGlobalVolume(queue: AudioQueue, volume: number): Promis
   const engine = engineOf(queue);
   engine.globalVolume = clampUnit(volume, engine.globalVolume);
   engine.channels.forEach((channel) => engine.applyGain(channel));
+  engine.announceChange(engine.channels.values());
 }
 
 /**
@@ -734,6 +743,7 @@ export function setMuted(queue: AudioQueue, muted: boolean): void {
   const engine = engineOf(queue);
   engine.globalMuted = muted;
   engine.applyMute(engine.channels.values());
+  engine.announceChange(engine.channels.values());
 }
 
 /**
@@ -757,6 +767,7 @@ export function setChannelMuted(queue: AudioQueue, channelNumber: number, muted:
   const channel = engine.channel(channelNumber);
   channel.muted = muted;
   engine.applyMute([channel]);
+  engine.announceChange([channel]);
 }
 
 /**
@@ -887,6 +898,7 @@ export function setPlaybackRate(queue: AudioQueue, channelNumber: number, rate: 
   const channel = engine.channel(channelNumber);
   channel.playbackRate = clampPlaybackRate(rate);
   engine.applyRate(channel);
+  engine.announceChange([channel]);
 }
 
 /**
@@ -1142,7 +1154,8 @@ export function clearHistory(queue: AudioQueue, channelNumber: number = 0): void
 }
 
 /**
- * Listens for progress updates of a channel's current item.
+ * Listens for progress updates of a channel's current item: its position, and changes to its
+ * volume, muting or speed.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
  * @param callback - Listener

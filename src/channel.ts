@@ -203,25 +203,39 @@ export class Channel {
    * @param limit - Maximum history length (0 keeps nothing)
    */
   remember(entry: HistoryEntry, limit: number): void {
-    if (limit <= 0) return;
-    this.history.push(entry);
-    if (this.history.length > limit) this.history.splice(0, this.history.length - limit);
+    if (limit > 0) this.history.push(entry);
+    this.trimHistory(limit);
   }
 
   /**
-   * Whether `src` was queued within its dedupe window; records it for `windowMs` otherwise.
+   * Drops the oldest history entries beyond `limit`.
+   * @param limit - Maximum history length (0 keeps nothing)
+   */
+  trimHistory(limit: number): void {
+    const excess = this.history.length - Math.max(0, limit);
+    if (excess > 0) this.history.splice(0, excess);
+  }
+
+  /**
+   * Whether `src` was queued within its dedupe window. Forgets expired entries.
    * @param src - Source URL
-   * @param windowMs - Dedupe window in milliseconds
    * @param now - Current time (`Date.now()`)
    * @returns True when this is a repeat that should be skipped
    */
-  isDuplicate(src: string, windowMs: number, now: number): boolean {
+  isRecent(src: string, now: number): boolean {
     for (const [source, until] of this.recentSources) {
       if (until <= now) this.recentSources.delete(source);
     }
-    if ((this.recentSources.get(src) ?? 0) > now) return true;
-    this.recentSources.set(src, now + windowMs);
-    return false;
+    return (this.recentSources.get(src) ?? 0) > now;
+  }
+
+  /**
+   * Records that `src` was queued, so repeats until `until` are skipped.
+   * @param src - Source URL
+   * @param until - End of the dedupe window (`Date.now()` based)
+   */
+  markRecent(src: string, until: number): void {
+    this.recentSources.set(src, until);
   }
 
   /** Cancels every running transition on this channel. */

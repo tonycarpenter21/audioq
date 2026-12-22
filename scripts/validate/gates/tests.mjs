@@ -224,14 +224,50 @@ function isEachCall(expression) {
   );
 }
 
+/** Names of the functions a node calls directly (`check()`), for containsExpect. */
+function calledNames(node) {
+  const names = new Set();
+  const visit = (child) => {
+    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression)) {
+      names.add(child.expression.text);
+    }
+    ts.forEachChild(child, visit);
+  };
+  ts.forEachChild(node, visit);
+  return names;
+}
+
+/** Whether a nested function in a test body runs: passed straight to a call, or called by name. */
+function functionRuns(fn, called) {
+  const parent = fn.parent;
+  if (ts.isCallExpression(parent) && parent.arguments.includes(fn)) return true;
+  const name = ts.isFunctionDeclaration(fn)
+    ? fn.name
+    : ts.isVariableDeclaration(parent) && parent.initializer === fn
+      ? parent.name
+      : undefined;
+  return name !== undefined && ts.isIdentifier(name) && called.has(name.text);
+}
+
 /**
  * Whether a test body calls expect() on a path that always runs. Expectations only inside an
- * `if`, a ternary, a `catch`, or the right side of `&&`/`||`/`??` may never execute.
+ * `if`, a ternary, a `catch`, the right side of `&&`/`||`/`??`, or a function that is never called
+ * may never execute. (A callback of a call, such as forEach, counts: whether it runs depends on
+ * values the gate cannot see.)
  */
 function containsExpect(node) {
   let found = false;
+  const called = calledNames(node);
   const visit = (child) => {
     if (found) return;
+    if (
+      (ts.isArrowFunction(child) ||
+        ts.isFunctionExpression(child) ||
+        ts.isFunctionDeclaration(child)) &&
+      !functionRuns(child, called)
+    ) {
+      return;
+    }
     if (ts.isIdentifier(child) && child.text === 'expect') {
       found = true;
       return;

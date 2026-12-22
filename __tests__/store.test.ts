@@ -8,7 +8,10 @@ import {
   getAllChannelsInfo,
   pauseChannel,
   queueAudio,
-  resumeChannel
+  resumeChannel,
+  setChannelVolume,
+  setMuted,
+  setPlaybackRate
 } from '../src/queue';
 import type { AudioQueue } from '../src/queue';
 import { getDefaultAudioQueue } from '../src/default-queue';
@@ -143,5 +146,58 @@ describe('subscribe', () => {
     await queueAudio(queue, '/other.mp3', 0);
     await flush();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('while the channel is paused', () => {
+  const pausedStore = async (): Promise<{
+    listener: jest.Mock;
+    store: ReturnType<typeof createChannelStore>;
+  }> => {
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue, 0);
+    const store = createChannelStore(0, queue);
+    const listener = jest.fn();
+    store.subscribe(listener);
+    listener.mockClear();
+    return { listener, store };
+  };
+
+  test('follows a volume change', async () => {
+    const { listener, store } = await pausedStore();
+    await setChannelVolume(queue, 0, 0.5);
+    expect(store.getSnapshot().current?.volume).toBeCloseTo(0.5);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  test('follows muting', async () => {
+    const { listener, store } = await pausedStore();
+    setMuted(queue, true);
+    expect(store.getSnapshot().current?.volume).toBe(0);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  test('follows a speed change', async () => {
+    const { listener, store } = await pausedStore();
+    setPlaybackRate(queue, 0, 1.5);
+    expect(store.getSnapshot().current?.playbackRate).toBeCloseTo(1.5);
+    expect(listener).toHaveBeenCalled();
+  });
+});
+
+describe('destroyAllChannels', () => {
+  test('a subscribed store keeps following the channel afterwards', async () => {
+    const store = createChannelStore(0, queue);
+    const listener = jest.fn();
+    store.subscribe(listener);
+    await queueAudio(queue, '/one.mp3');
+    await flush();
+    await destroyAllChannels(queue);
+    expect(store.getSnapshot().current).toBeNull();
+    await queueAudio(queue, '/two.mp3');
+    await flush();
+    expect(store.getSnapshot().current?.fileName).toBe('two.mp3');
+    expect(listener).toHaveBeenLastCalledWith(store.getSnapshot());
   });
 });

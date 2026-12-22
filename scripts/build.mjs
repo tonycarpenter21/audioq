@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
  * Builds dist/esm (ES modules), dist/cjs (CommonJS) and dist/types (declarations).
- * Each output folder gets a package.json declaring its module type so Node loads it correctly.
+ * Each module folder gets a package.json declaring its module type so Node loads it correctly.
+ * The declarations are also copied into dist/esm: TypeScript reads a .d.ts file as ESM or
+ * CommonJS by the package.json nearest to it, so ESM consumers need their own copy.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mangleDist } from './mangle.mjs';
@@ -25,7 +27,10 @@ for (const [folder, type] of [
   writeFileSync(join(dist, folder, 'package.json'), `${JSON.stringify({ type }, null, 2)}\n`);
 }
 const { names, prunedDeclarations } = await mangleDist();
+for (const file of readdirSync(join(dist, 'types')).filter((name) => name.endsWith('.d.ts'))) {
+  copyFileSync(join(dist, 'types', file), join(dist, 'esm', file));
+}
 console.log(
-  `Built dist/esm, dist/cjs and dist/types (${names.length} internal names shortened, ` +
+  `Built dist/esm (with its declarations), dist/cjs and dist/types (${names.length} internal names shortened, ` +
     `${prunedDeclarations.length} internal declaration files dropped)`
 );

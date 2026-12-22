@@ -202,14 +202,18 @@ export const toolingGates = [
   },
   {
     category: 'package',
-    description: 'scripts/build.mjs produces dist/esm, dist/cjs and dist/types.',
+    description:
+      'scripts/build.mjs produces dist/esm (with declarations), dist/cjs and dist/types.',
     id: 'build',
     run: async () => {
       const result = await runCommand(process.execPath, [abs('scripts/build.mjs')]);
       if (result.code !== 0) return fromCommand(result, '', 'Build failed');
-      const missing = ['dist/esm/index.js', 'dist/cjs/index.js', 'dist/types/index.d.ts'].filter(
-        (path) => !exists(path)
-      );
+      const missing = [
+        'dist/esm/index.js',
+        'dist/esm/index.d.ts',
+        'dist/cjs/index.js',
+        'dist/types/index.d.ts'
+      ].filter((path) => !exists(path));
       return missing.length === 0
         ? pass('Build succeeded', { output: result.output })
         : fail(

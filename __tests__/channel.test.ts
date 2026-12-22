@@ -168,16 +168,20 @@ describe('Channel feature helpers', () => {
     });
     [1, 2, 3].forEach((id) => channel.remember(entry(id), 2));
     expect(channel.history.map((e) => e.id)).toEqual([2, 3]);
+    channel.trimHistory(1);
+    expect(channel.history.map((e) => e.id)).toEqual([3]);
     channel.remember(entry(4), 0);
-    expect(channel.history.map((e) => e.id)).toEqual([2, 3]);
+    expect(channel.history).toEqual([]);
   });
 
-  test('isDuplicate tracks a window per source and forgets expired entries', () => {
+  test('isRecent and markRecent track a window per source and forget expired entries', () => {
     const channel = new Channel(0);
-    expect(channel.isDuplicate('/a.mp3', 1000, 0)).toBe(false);
-    expect(channel.isDuplicate('/a.mp3', 1000, 999)).toBe(true);
-    expect(channel.isDuplicate('/b.mp3', 1000, 999)).toBe(false);
-    expect(channel.isDuplicate('/a.mp3', 1000, 1000)).toBe(false);
-    expect(channel.recentSources.size).toBe(2);
+    expect(channel.isRecent('/a.mp3', 0)).toBe(false);
+    channel.markRecent('/a.mp3', 1000);
+    channel.markRecent('/b.mp3', 1999);
+    expect(channel.isRecent('/a.mp3', 999)).toBe(true);
+    expect(channel.isRecent('/c.mp3', 999)).toBe(false);
+    expect(channel.isRecent('/a.mp3', 1000)).toBe(false);
+    expect(channel.recentSources.size).toBe(1);
   });
 });

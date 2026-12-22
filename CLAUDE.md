@@ -35,6 +35,13 @@ npm run knip           # unused files, exports and dependencies
   `media-session.ts`, `store.ts`, `preload.ts`, `sprite.ts`.
 - The internal classes (`QueueEngine`, `Channel`, `Emitter`, `WebAudioEngine`) stay classes; the
   public API is functions.
+- Module-level state goes through `sharedValue` (`src/shared-state.ts`), so the ESM and CommonJS
+  builds of one version share it when an app loads both (default queue, preload memory). Its
+  `VERSION` must equal package.json's (gate `package-metadata`).
+- Listeners that optional modules register are wrapped in `keepAcrossReset`
+  (`src/kept-listeners.ts`): resets remove the app's listeners, not these.
+- Declarations are built into dist/types (CommonJS) and copied into dist/esm (ESM); `queue/` holds
+  a package.json stub for tools that ignore `exports`.
 
 ## Conventions
 
@@ -65,6 +72,8 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
 - An element preloaded in the background while another plays can report "playing" and never
   advance, so upcoming items are not preloaded on iOS.
 - The reported position stands still for about 100 ms shortly after a sound starts.
+- A crossfade needs the outgoing sound routed (iOS ignores element volume); unrouted, the next item
+  starts when the current one ends instead.
 - iOS shows one lock-screen widget for all of a page's audio and sends its buttons to
   `connectMediaSession`'s handlers, so play and pause act on every channel; seek, next and
   previous act on the connected channel.

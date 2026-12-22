@@ -7,27 +7,31 @@
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/esm/index.js",
-      "require": "./dist/cjs/index.js"
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     },
     "./queue": {
-      "types": "./dist/types/queue.d.ts",
-      "import": "./dist/esm/queue.js",
-      "require": "./dist/cjs/queue.js"
+      "import": {
+        "types": "./dist/esm/queue.d.ts",
+        "default": "./dist/esm/queue.js"
+      },
+      "require": {
+        "types": "./dist/types/queue.d.ts",
+        "default": "./dist/cjs/queue.js"
+      }
     },
     "./package.json": "./package.json"
-  },
-  "typesVersions": {
-    "*": {
-      "queue": [
-        "./dist/types/queue.d.ts"
-      ]
-    }
   },
   "sideEffects": false,
   "files": [
     "dist",
+    "queue",
     "CHANGELOG.md",
     "MIGRATION.md"
   ],
@@ -122,6 +126,7 @@
     "glob": "^14.0.6",
     "test-exclude": {
       "minimatch": "^11.0.9"
-    }
+    },
+    "parse5": "^8.1.1"
   }
 }

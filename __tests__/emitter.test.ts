@@ -4,6 +4,7 @@
  * @dist-skip White-box test: reads Emitter internals, which the build renames.
  */
 import { Emitter } from '../src/emitter';
+import { keepAcrossReset } from '../src/kept-listeners';
 
 interface Events {
   ping: number;
@@ -153,5 +154,22 @@ describe('Emitter', () => {
     emitter.emit('ping', 0, 1);
     expect(late).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  test('clear, clearChannel and off without a key keep listeners marked to survive resets', () => {
+    const { emitter } = make();
+    const kept = keepAcrossReset(jest.fn());
+    const other = jest.fn();
+    emitter.on('ping', 0, kept);
+    emitter.on('ping', 0, other);
+    emitter.clear();
+    emitter.clearChannel(0);
+    emitter.off('ping', 0);
+    emitter.emit('ping', 0, 1);
+    expect(kept).toHaveBeenCalledWith(1);
+    expect(other).not.toHaveBeenCalled();
+    emitter.off('ping', 0, kept);
+    emitter.emit('ping', 0, 2);
+    expect(kept).toHaveBeenCalledTimes(1);
   });
 });

@@ -159,6 +159,8 @@ export class QueueEngine {
   globalVolume: number = 1;
   globalMuted: boolean = false;
   nextId: number = 1;
+  /** Items whose skipped crossfade was already written to the debug log. */
+  readonly noCrossfadeLogged: WeakSet<Item> = new WeakSet();
   unlockArmed: boolean = false;
   visibilityArmed: boolean = false;
   readonly webAudio: WebAudioEngine = new WebAudioEngine();
@@ -209,20 +211,26 @@ export class QueueEngine {
     return Array.from({ length: highest + 1 }, (_unused, n) => read(this.channels.get(n)));
   }
 
-  makeRoom(channel: Channel, override: number | undefined): void {
+  /**
+   * Whether a channel holding `length` items can take one more: `'room'`, or `'drop-oldest'` when
+   * the oldest waiting item must go first. Throws when the queue is full. Changes nothing.
+   */
+  roomFor(channel: Channel, override: number | undefined, length: number): 'drop-oldest' | 'room' {
     const limit = override ?? channel.maxQueueSize ?? this.config.defaultMaxQueueSize;
-    if (limit === undefined || channel.items.length < limit) return;
+    if (limit === undefined || length < limit) return 'room';
     if (this.config.showQueueWarnings) {
       this.config.logger?.warn(
         `audioq: queue limit ${limit} reached on channel ${channel.channelNumber}`
       );
     }
-    if (this.config.dropOldestWhenFull && channel.items.length > 1) {
-      const [dropped] = channel.items.splice(1, 1);
-      if (dropped) this.finalize(dropped, 'removed');
-      return;
-    }
+    if (this.config.dropOldestWhenFull && length > 1) return 'drop-oldest';
     throw new Error(`Queue size limit exceeded for channel ${channel.channelNumber}`);
+  }
+
+  /** Removes the oldest waiting item (the one after the current item). */
+  dropOldestWaiting(channel: Channel): void {
+    const [dropped] = channel.items.splice(1, 1);
+    if (dropped) this.finalize(dropped, 'removed');
   }
 
   createItem(
@@ -338,7 +346,10 @@ export class QueueEngine {
     };
   }
 
-  /** Adds an already-validated source to a channel (the body of queueAudio). */
+  /**
+   * Adds an already-validated source to a channel (the body of queueAudio). Every check that can
+   * reject runs before the channel changes, so a rejected call stops, drops and records nothing.
+   */
   enqueue(
     channel: Channel,
     source: AudioSource,
@@ -347,12 +358,22 @@ export class QueueEngine {
   ): QueuedAudio {
     const channelNumber = channel.channelNumber;
     const dedupeMs = options.dedupeMs ?? 0;
-    if (url !== undefined && dedupeMs > 0 && channel.isDuplicate(url, dedupeMs, Date.now())) {
+    const now = Date.now();
+    const dedupe = url !== undefined && dedupeMs > 0;
+    if (dedupe && channel.isRecent(url, now))
       return this.skippedHandle(channelNumber, url, options);
-    }
-    if (options.interrupt === true) this.clearChannel(channel);
-    this.makeRoom(channel, options.maxQueueSize);
     const { handle, item } = this.createItem(url ?? source, channelNumber, options);
+    const interrupt = options.interrupt === true;
+    let room: 'drop-oldest' | 'room';
+    try {
+      room = this.roomFor(channel, options.maxQueueSize, interrupt ? 0 : channel.items.length);
+    } catch (error) {
+      this.finalize(item, 'removed');
+      throw error;
+    }
+    if (dedupe) channel.markRecent(url, now + dedupeMs);
+    if (interrupt) this.clearChannel(channel);
+    if (room === 'drop-oldest') this.dropOldestWaiting(channel);
     if (options.addToFront === true && channel.items.length > 0) {
       channel.items.splice(1, 0, item);
     } else {
@@ -425,7 +446,7 @@ export class QueueEngine {
       listen(
         element,
         'play',
-        whenHead(() => this.onElementPlay(channel, item))
+        whenHead(() => this.onElementPlay(channel, item, element))
       ),
       listen(element, 'loadedmetadata', () => this.onLoadedMetadata(item, element)),
       listen(element, 'error', () => {
@@ -505,11 +526,12 @@ export class QueueEngine {
   }
 
   /**
-   * Applies a channel's pan and analyzer to its playing items, routing them through Web Audio
-   * first if needed.
+   * Applies a channel's pan and analyzer to every item that has an element (the playing one, one
+   * fading out, and preloaded ones waiting their turn), routing them through Web Audio first if
+   * needed.
    */
   applyWebAudio(channel: Channel): void {
-    for (const item of [channel.head, channel.outgoing]) {
+    for (const item of [...channel.items, channel.outgoing]) {
       if (!item?.element) continue;
       this.routeThroughWebAudio(channel, item, item.element);
       if (!item.route) continue;
@@ -566,7 +588,8 @@ export class QueueEngine {
         item.blocked = true;
         this.emitError(channel, item, type, toError(error, 'Autoplay was blocked'), 0);
       }
-      this.armUnlock();
+      // An error listener may have skipped or stopped the item; then nothing waits for a gesture.
+      if (channel.head === item) this.armUnlock();
       return;
     }
     this.fail(channel, item, type, toError(error, 'Playback failed'));
@@ -607,6 +630,7 @@ export class QueueEngine {
     const newlyPaused = stayPaused && !channel.paused;
     channel.paused = stayPaused;
     channel.pendingPause = false;
+    if (!stayPaused) channel.hiddenPause = false;
     this.resetFade(channel);
     this.retire(channel, head, reason, channel.items.length);
     this.emitQueueChange(channel);
@@ -655,8 +679,13 @@ export class QueueEngine {
     this.updateDucking();
   }
 
-  /** An item reached its end: repeat it, re-queue it, or move on. */
+  /** An item reached its end: loop its segment, repeat it, re-queue it, or move on. */
   onEnded(channel: Channel, item: Item): void {
+    // A looping segment whose file ends before `endAt` (or at it, before the position check).
+    if (item.loop && item.endAt !== undefined) {
+      this.loopSegment(channel, item);
+      return;
+    }
     if (channel.repeat === 'one') {
       this.retireForRepeat(channel, item);
       return;
@@ -772,15 +801,22 @@ export class QueueEngine {
 
   /** The position reached `endAt`: loop the segment, or treat it as the end of the file. */
   reachSegmentEnd(channel: Channel, item: Item): void {
-    const element = item.element;
-    if (item.loop && element) {
-      this.exitCues(item);
-      item.lastCueMs = item.segmentStart - 1;
-      element.currentTime = item.segmentStart / 1000;
-      this.trackPosition(channel, item);
+    if (item.loop && item.element) {
+      this.loopSegment(channel, item);
       return;
     }
     this.onEnded(channel, item);
+  }
+
+  /** Jumps back to the start of a looping segment (and plays on if the file had ended). */
+  loopSegment(channel: Channel, item: Item): void {
+    const element = item.element;
+    if (!element) return;
+    this.exitCues(item);
+    item.lastCueMs = item.segmentStart - 1;
+    element.currentTime = item.segmentStart / 1000;
+    if (element.paused && !channel.paused) void this.play(channel, item);
+    this.trackPosition(channel, item);
   }
 
   /** Where the crossfade into the next item should start, if one applies. */
@@ -789,7 +825,23 @@ export class QueueEngine {
     const hasNext = channel.items.length > 1 || channel.repeat === 'all';
     if (channel.crossfadeMs <= 0 || item.loop || channel.repeat === 'one') return undefined;
     if (!hasNext || channel.pendingPause || !(end > item.segmentStart)) return undefined;
+    if (!this.canFadeOut(channel, item)) return undefined;
     return end - crossfadeLength(channel, item, end);
+  }
+
+  /**
+   * Whether an item can fade out for a crossfade. iOS ignores element volume, so an item that is
+   * not routed through Web Audio there (webAudio 'auto' or 'off') would play at full volume over
+   * the next one and then cut off; instead the next item starts when this one ends.
+   * `setChannelWebAudio(channel, 'force')` routes from the start, so crossfades work.
+   */
+  canFadeOut(channel: Channel, item: Item): boolean {
+    if (item.route || !isIOSDevice()) return true;
+    if (!this.noCrossfadeLogged.has(item)) {
+      this.noCrossfadeLogged.add(item);
+      this.debugLog(channel, `no crossfade after ${item.fileName}: iOS needs Web Audio to fade`);
+    }
+    return false;
   }
 
   /** Starts the next item fading in while this one fades out, then lets this one go. */
@@ -1040,6 +1092,10 @@ export class QueueEngine {
     // Our own pauses set channel.paused first; the pause fired right before `ended` is not one.
     if (channel.paused || element.ended || !item.started) return;
     this.debugLog(channel, 'the browser or OS paused playback (not audioq)');
+    // A pause that was fading out is now done; left running, its flag would keep the channel
+    // paused on the next item after a resume.
+    channel.fadeTween?.cancel();
+    channel.pendingPause = false;
     channel.paused = true;
     item.playRequested = false;
     this.clearLoadTimer(item);
@@ -1053,9 +1109,13 @@ export class QueueEngine {
     }
   }
 
-  /** The browser or OS resumed playback (for example from lock-screen controls). */
-  onElementPlay(channel: Channel, item: Item): void {
-    if (!channel.paused) return;
+  /**
+   * The browser or OS resumed playback (for example from lock-screen controls). A `play` event
+   * arrives a moment after play() is called, so one from our own play() can arrive after a pause
+   * that followed it at once: only an element that is really playing counts as resumed.
+   */
+  onElementPlay(channel: Channel, item: Item, element: HTMLAudioElement): void {
+    if (!channel.paused || element.paused) return;
     this.debugLog(channel, 'the browser or OS resumed playback (not audioq)');
     channel.paused = false;
     channel.pendingPause = false;
@@ -1068,6 +1128,9 @@ export class QueueEngine {
   /** Pauses a channel now (shared by pauseChannel, fades and pauseWhenHidden). */
   pauseNow(channel: Channel): void {
     const head = channel.head;
+    // An explicit pause replaces a pause made because the page was hidden, so showing the page
+    // again does not resume it (a hidden pause marks itself again after this).
+    channel.hiddenPause = false;
     if (!head || channel.paused) return;
     channel.fadeTween?.cancel();
     this.stopOutgoing(channel);
@@ -1098,6 +1161,7 @@ export class QueueEngine {
     }
     this.resetFade(channel);
     channel.paused = false;
+    channel.pendingPause = false;
     channel.hiddenPause = false;
     this.prepareResume(head);
     const attempt = channel.gapTimer === undefined ? this.play(channel, head) : undefined;
@@ -1110,8 +1174,10 @@ export class QueueEngine {
     this.channels.forEach((channel) => {
       if (document.hidden) {
         if (!channel.head || channel.paused) return;
+        // A pause still fading out is the user's: it stays paused when the page shows again.
+        const userPausing = channel.pendingPause;
         this.pauseNow(channel);
-        channel.hiddenPause = true;
+        channel.hiddenPause = !userPausing;
       } else if (channel.hiddenPause) {
         void this.resumeNow(channel);
       }
@@ -1311,6 +1377,16 @@ export class QueueEngine {
       src: item.src,
       volume: channel.effectiveGain(this.masterGain())
     };
+  }
+
+  /**
+   * Tells progress listeners that the current items' volume or speed changed. The browser reports
+   * position changes by itself; this keeps UI state (createChannelStore) right while paused too.
+   */
+  announceChange(channels: Iterable<Channel>): void {
+    for (const channel of channels) {
+      if (channel.head) this.emitProgress(channel, channel.head);
+    }
   }
 
   emitProgress(channel: Channel, item: Item): void {

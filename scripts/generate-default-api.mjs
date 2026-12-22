@@ -105,18 +105,17 @@ export const renderDefaultApi = async (methods = readQueueFunctions()) => {
 import * as onQueue from './queue.js';
 import { createAudioQueue } from './queue.js';
 import type { AudioQueue } from './queue.js';
+import { sharedValue } from './shared-state.js';
 __TYPE_IMPORTS__
-let defaultQueue: AudioQueue | undefined;
 
 /**
  * Returns the shared queue used by the top-level functions, creating it on first use.
- * Creating it lazily keeps importing audioq free of side effects (safe for SSR).
+ * Creating it lazily keeps importing audioq free of side effects (safe for SSR). The ES module
+ * and CommonJS builds of one audioq version share it, so a page that loads both has one queue.
  * @returns The default queue
  */
-export const getDefaultAudioQueue = (): AudioQueue => {
-  defaultQueue ??= createAudioQueue();
-  return defaultQueue;
-};
+export const getDefaultAudioQueue = (): AudioQueue =>
+  sharedValue('defaultQueue', () => createAudioQueue());
 `;
   const functions = methods.map(({ doc, name, parameters, returnType, typeParameters }) => {
     const signature = parameters.map((parameter) => parameter.text).join(', ');

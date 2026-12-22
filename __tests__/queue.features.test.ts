@@ -779,3 +779,206 @@ describe('debug log', () => {
     await expect(queueAudio(setup({ debug: true, logger: null }), '/a.mp3')).resolves.toBeDefined();
   });
 });
+
+describe('play and pause in quick succession', () => {
+  test('pausing right after queueing leaves the channel paused and resumable', async () => {
+    const queue = setup();
+    // Like a browser: pause() aborts the play() just requested; its 'play' event still fires.
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    void queueAudio(queue, '/a.mp3');
+    void pauseChannel(queue);
+    await flush();
+    expect(audioAt(0).paused).toBe(true);
+    expect(isChannelPaused(queue)).toBe(true);
+    FakeAudio.defaultPlayBehavior = 'resolve';
+    await resumeChannel(queue);
+    expect(audioAt(0).playCalls).toBe(2);
+  });
+
+  test('skipping and pausing in one go leaves the next item paused', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    void stopCurrentAudioInChannel(queue);
+    void pauseChannel(queue);
+    await flush();
+    expect(getQueueSnapshot(queue)?.items[0]?.fileName).toBe('b.mp3');
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a resume followed at once by a pause reports one resume and one pause', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    const element = audioAt(0);
+    // Like a browser: play() is aborted by pause(); both events are queued, 'play' first.
+    element.playBehavior = 'resolve-silently';
+    element.pause = function (this: FakeAudio): void {
+      this.pauseCalls++;
+      if (this.paused) return;
+      this.paused = true;
+      void Promise.resolve()
+        .then(() => Promise.resolve())
+        .then(() => this.fire('pause'));
+    };
+    const resumed = jest.fn();
+    const paused = jest.fn();
+    onAudioResume(queue, 0, resumed);
+    onAudioPause(queue, 0, paused);
+    void resumeChannel(queue);
+    void pauseChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    expect({ pauses: paused.mock.calls.length, resumes: resumed.mock.calls.length }).toEqual({
+      pauses: 1,
+      resumes: 1
+    });
+  });
+});
+
+describe('a pause from the browser or OS during a pause fade', () => {
+  test('after an OS pause during a pause fade and a resume, the next item plays', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    void pauseWithFade(queue, undefined, 0, 800);
+    await advance(100);
+    audioAt(0).externalPause(); // headphones unplugged mid-fade
+    await advance(1000);
+    await resumeChannel(queue);
+    await flush();
+    audioAt(0).finish();
+    await flush();
+    expect(getQueueSnapshot(queue)?.items[0]?.fileName).toBe('b.mp3');
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+});
+
+describe('pauseWhenHidden keeps explicit pauses', () => {
+  test('a user pause after a skip while hidden is kept when the page shows again', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    setPageHidden(true);
+    await stopCurrentAudioInChannel(queue); // lock-screen "next"
+    await flush();
+    await pauseChannel(queue); // lock-screen "pause"
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a pause still fading out when the page hides stays paused when it shows', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    void pauseWithFade(queue, undefined, 0, 800);
+    await advance(100);
+    setPageHidden(true);
+    await advance(1000);
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a channel paused while the page is hidden stays paused when it shows', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    setPageHidden(true);
+    await flush();
+    await pauseChannel(queue); // a sleep timer, or the lock-screen pause button
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a pause with a fade while the page is hidden stays paused when it shows', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    setPageHidden(true);
+    await flush();
+    await pauseWithFade(queue);
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+});
+
+describe('a rejected queueAudio call changes nothing', () => {
+  test('an interrupt call rejected for invalid cues does not stop the current item', async () => {
+    const queue = setup();
+    const music = await queueAudio(queue, '/music.mp3');
+    await flush();
+    await expect(
+      queueAudio(queue, '/voice.mp3', 0, { cues: [{ startMs: -1 }], interrupt: true })
+    ).rejects.toThrow(RangeError);
+    expect(await Promise.race([music.finished, Promise.resolve('playing')])).toBe('playing');
+  });
+
+  test('a call rejected for invalid options does not drop a waiting item', async () => {
+    const queue = setup({ defaultMaxQueueSize: 2, dropOldestWhenFull: true });
+    await queueAudio(queue, '/music.mp3');
+    await queueAudio(queue, '/next.mp3');
+    await expect(queueAudio(queue, '/x.mp3', 0, { endAt: -5 })).rejects.toThrow(RangeError);
+    expect(getQueueLength(queue)).toBe(2);
+  });
+
+  test('a dedupe call rejected because the queue is full does not swallow its retry', async () => {
+    const queue = setup({ defaultMaxQueueSize: 1 });
+    await queueAudio(queue, '/a.mp3');
+    await expect(queueAudio(queue, '/b.mp3', 0, { dedupeMs: 1000 })).rejects.toThrow(
+      'Queue size limit exceeded'
+    );
+    await stopCurrentAudioInChannel(queue);
+    const retry = await queueAudio(queue, '/b.mp3', 0, { dedupeMs: 1000 });
+    expect(await Promise.race([retry.finished, Promise.resolve('queued')])).toBe('queued');
+  });
+});
+
+describe('autoplay unlock', () => {
+  test('no gesture listeners remain after an error listener skips a blocked item', async () => {
+    const queue = setup();
+    FakeAudio.defaultPlayBehavior = 'not-allowed';
+    const add = jest.spyOn(document, 'addEventListener');
+    const remove = jest.spyOn(document, 'removeEventListener');
+    onAudioError(queue, 0, () => void stopCurrentAudioInChannel(queue));
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    expect(getQueueLength(queue)).toBe(0);
+    const count = (mock: jest.SpyInstance): number =>
+      mock.mock.calls.filter(([type]) => type === 'pointerup').length;
+    expect(count(add) - count(remove)).toBe(0);
+    add.mockRestore();
+    remove.mockRestore();
+  });
+});
+
+describe('history size', () => {
+  test('setting historySize to 0 turns history off', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await stopCurrentAudioInChannel(queue);
+    expect(getHistory(queue)).toHaveLength(1);
+    setQueueConfig(queue, { historySize: 0 });
+    expect(getHistory(queue)).toHaveLength(0);
+  });
+
+  test('lowering historySize keeps the most recent entries', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await stopCurrentAudioInChannel(queue);
+    await flush();
+    await stopCurrentAudioInChannel(queue);
+    expect(getHistory(queue).map((entry) => entry.fileName)).toEqual(['a.mp3', 'b.mp3']);
+    setQueueConfig(queue, { historySize: 1 });
+    expect(getHistory(queue).map((entry) => entry.fileName)).toEqual(['b.mp3']);
+  });
+});

@@ -41,19 +41,12 @@ const typecheckExamples = (documentPath) => {
   const names = Object.keys(api);
   const files = new Map();
   codeBlocks(read(documentPath)).forEach((block, index) => {
-    const imports = block.code.filter(
-      (line) => /^import\s/.test(line) && !/from 'audioq'/.test(line)
-    );
+    const imports = block.code.filter((line) => /^import\s/.test(line));
     const body = block.code.filter((line) => !/^import\s/.test(line));
-    // Names the example imports itself (from 'audioq/queue', say) are left out of 'audioq'.
-    const ownImports = new Set(
-      imports
-        .flatMap((line) => (/\{([^}]*)\}/.exec(line)?.[1] ?? '').split(','))
-        .map((n) => n.trim())
-    );
+    // An example that writes its imports is copied whole, so it must compile with exactly those;
+    // a short snippet without imports gets every name from 'audioq'.
     const header = [
-      `import { ${names.filter((name) => !ownImports.has(name)).join(', ')} } from 'audioq';`,
-      ...imports,
+      ...(imports.length > 0 ? imports : [`import { ${names.join(', ')} } from 'audioq';`]),
       'declare const button: HTMLButtonElement;',
       'export async function example(): Promise<void> {'
     ];

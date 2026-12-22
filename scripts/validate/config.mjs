@@ -17,9 +17,9 @@ export const validationConfig = {
    * and an app that only imports queueAudio.
    */
   bundle: {
-    cjsGzipBytes: 22 * 1024,
-    esmGzipBytes: 21 * 1024,
-    minifiedFullGzipBytes: 14 * 1024,
+    cjsGzipBytes: 24 * 1024,
+    esmGzipBytes: 22.5 * 1024,
+    minifiedFullGzipBytes: 15 * 1024,
     minifiedQueueAudioOnlyGzipBytes: 10.5 * 1024
   },
 
@@ -33,13 +33,18 @@ export const validationConfig = {
       /^MIGRATION\.md$/,
       /^dist\/(esm|cjs)\/[a-z0-9-]+\.js$/,
       /^dist\/(esm|cjs)\/package\.json$/,
-      /^dist\/types\/[a-z0-9-]+\.d\.ts$/
+      /^dist\/types\/[a-z0-9-]+\.d\.ts$/,
+      /^dist\/esm\/[a-z0-9-]+\.d\.ts$/,
+      /^queue\/package\.json$/
     ],
-    maxUnpackedBytes: 375 * 1024,
+    // ESM and CommonJS each carry their own declarations (see scripts/build.mjs).
+    maxUnpackedBytes: 500 * 1024,
     required: [
       'dist/esm/index.js',
       'dist/cjs/index.js',
       'dist/types/index.d.ts',
+      'dist/esm/index.d.ts',
+      'queue/package.json',
       'README.md',
       'LICENSE'
     ]

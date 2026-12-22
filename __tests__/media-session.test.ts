@@ -232,6 +232,20 @@ describe('connectMediaSession', () => {
     expect(session.playbackState).toBe('paused');
   });
 
+  test('keeps following the connected channel after destroyAllChannels', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/one.mp3');
+    await flush();
+    await destroyAllChannels(queue);
+    expect(session.metadata).toBeNull();
+    expect(session.playbackState).toBe('none');
+    await queueAudio(queue, '/two.mp3', 0, { metadata: { title: 'Two' } });
+    await flush();
+    expect(session.metadata?.init.title).toBe('Two');
+    expect(session.playbackState).toBe('playing');
+  });
+
   test('reports position, and clears the session when the queue runs out', async () => {
     const session = installSession();
     connectMediaSession({ queue });

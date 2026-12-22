@@ -19,10 +19,13 @@ import ts from 'typescript';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-/** The "types" file of every entry point in package.json's exports map, e.g. ./dist/types/index.d.ts. */
+/**
+ * The declaration file of every entry point in package.json's exports map, as built in dist/types
+ * (its `require` types), e.g. ./dist/types/index.d.ts. dist/esm gets copies after mangling.
+ */
 export const publicTypeEntries = () =>
   Object.values(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).exports)
-    .map((target) => (typeof target === 'object' ? target.types : undefined))
+    .map((target) => (typeof target === 'object' ? target.require?.types : undefined))
     .filter((types) => typeof types === 'string');
 
 const sourceFiles = () =>
