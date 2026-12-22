@@ -6,7 +6,7 @@ lock-screen controls and iOS workarounds. Two sibling repositories go with it, c
 this one:
 
 - `../audio-queue-docs`: the Docusaurus docs site (also generates `llms.txt` / `llms-full.txt`).
-- `../audio-queue-demo`: a React (Create React App) demo with a device-testing toolkit.
+- `../audio-queue-demo`: a React demo (built with Vite) with a device-testing toolkit.
 
 ## Commands
 
@@ -72,7 +72,7 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
 ## Device testing
 
 In `../audio-queue-demo`: `npm run phone:local` builds and installs this checkout, builds the demo
-with its device-testing tools (`REACT_APP_DEVICE_QA=true`) and serves it on the local network.
+with its device-testing tools (`VITE_DEVICE_QA=true`) and serves it on the local network.
 On the phone: `/diagnostics` (experiments that ask what was heard), any page with `?record`
 (session recording: audioq's debug log, lock-screen actions, page events, positions) and
 `/queue-management?trace` (progress-bar frames). Reports are saved in the demo's `qa-reports/`.

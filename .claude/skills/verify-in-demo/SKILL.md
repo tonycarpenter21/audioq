@@ -78,7 +78,7 @@ adapters).
 `npm run phone:local` first builds, packs and installs the sibling `../audioq` checkout (no
 package.json change), so the user only needs to pull both repositories.
 The device-testing tools (`/diagnostics`, `?trace`, `?record`) exist only in builds made with
-`REACT_APP_DEVICE_QA=true` (`npm run phone`, `npm run e2e`, and validate's e2e build); the public
+`VITE_DEVICE_QA=true` (`npm run phone`, `npm run e2e`, and validate's e2e build); the public
 build that `npm run deploy` publishes leaves them out, and validate's "public build" check
 enforces that.
 
