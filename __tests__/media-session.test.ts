@@ -246,6 +246,34 @@ describe('connectMediaSession', () => {
     expect(session.playbackState).toBe('playing');
   });
 
+  test('while the connected channel is empty, shows the item of a channel that plays', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/beeps.wav', 0, { metadata: { title: 'Beeps' } });
+    await queueAudio(queue, '/music.mp3', 1, { metadata: { title: 'Music' } });
+    await flush();
+    expect(session.metadata?.init.title).toBe('Beeps');
+    audioAt(0).finish();
+    await flush();
+    expect(session.metadata?.init.title).toBe('Music');
+    expect(session.playbackState).toBe('playing');
+    audioAt(1).tick(5);
+    expect(session.positions[session.positions.length - 1]).toMatchObject({ position: 5 });
+    await queueAudio(queue, '/voice.mp3', 0, { metadata: { title: 'Voice' } });
+    await flush();
+    expect(session.metadata?.init.title).toBe('Voice');
+  });
+
+  test('puts the state right again when the browser changes it', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/music.mp3', 1);
+    await flush();
+    session.playbackState = 'paused'; // as iOS does when the sound it tracked ends
+    audioAt(0).tick(2);
+    expect(session.playbackState).toBe('playing');
+  });
+
   test('reports position, and clears the session when the queue runs out', async () => {
     const session = installSession();
     connectMediaSession({ queue });

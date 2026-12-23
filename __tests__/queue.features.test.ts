@@ -1038,3 +1038,65 @@ describe('a resume that does not start', () => {
     expect(audioAt(0).paused).toBe(false);
   });
 });
+
+describe('a resume dropped while the page is hidden', () => {
+  test('is played again once the page is visible', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    setPageHidden(true);
+    const element = audioAt(0);
+    element.play = function (this: FakeAudio): Promise<void> {
+      this.playCalls++;
+      return new Promise<void>(() => undefined); // dropped: the element stays paused
+    };
+    void resumeChannel(queue);
+    await flush();
+    delete (element as Partial<FakeAudio>).play; // the prototype's play() works again
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3); // the first play, the resume, the retry
+    expect(element.paused).toBe(false);
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(debug).toHaveBeenCalledWith(
+      'audioq [channel 0] a.mp3 did not resume while hidden; playing it again'
+    );
+  });
+
+  test('a retry that fails too still reports the channel paused after loadTimeoutMs', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    setPageHidden(true);
+    const element = audioAt(0);
+    element.play = function (this: FakeAudio): Promise<void> {
+      this.playCalls++;
+      return new Promise<void>(() => undefined);
+    };
+    void resumeChannel(queue);
+    await advance(500);
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3); // the first play, the resume, the retry
+    await advance(990);
+    expect(isChannelPaused(queue)).toBe(false);
+    await advance(20);
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a resume that played while hidden is not played again', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    setPageHidden(true);
+    await resumeChannel(queue);
+    await flush();
+    setPageHidden(false);
+    await flush();
+    expect(audioAt(0).playCalls).toBe(2);
+  });
+});

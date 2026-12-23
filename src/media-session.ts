@@ -24,13 +24,7 @@ import {
 } from './queue.js';
 import { getDefaultAudioQueue } from './default-queue.js';
 import { keepAcrossReset } from './kept-listeners.js';
-import type {
-  AudioCompleteInfo,
-  AudioInfo,
-  AudioMetadata,
-  AudioStartInfo,
-  Unsubscribe
-} from './types.js';
+import type { AudioInfo, AudioMetadata, AudioStartInfo, Unsubscribe } from './types.js';
 
 /** Options for {@link connectMediaSession}. */
 export interface MediaSessionOptions {
@@ -95,7 +89,8 @@ const setPosition = (session: MediaSession, info: AudioInfo): void => {
  * every playing channel, and play resumes the channels that pause paused (or the connected channel
  * when the controls paused none). Stop clears the connected channel's queue and pauses the other
  * channels. Seek, next and previous act on the connected channel. The play/pause state shown is
- * "playing" while any channel plays.
+ * "playing" while any channel plays. While the connected channel is empty, the item of a channel
+ * that is still playing is shown instead.
  *
  * Does nothing (and returns a no-op) where the Media Session API is unavailable.
  * @param options - Channel, queue and seek distance
@@ -112,9 +107,7 @@ export const connectMediaSession = (options: MediaSessionOptions = {}): Unsubscr
   const queue = options.queue ?? getDefaultAudioQueue();
   const channel = options.channel ?? 0;
   const pausedByControls: PausedByControls = new Set();
-  const showState = (): void => {
-    session.playbackState = playbackState(queue, channel, pausedByControls);
-  };
+  const showState = shower(session, queue, channel, pausedByControls);
   const handlers = actionHandlers(
     queue,
     channel,
@@ -130,13 +123,7 @@ export const connectMediaSession = (options: MediaSessionOptions = {}): Unsubscr
     }
   };
   handlers.forEach(([action, handler]) => setHandler(action, handler));
-  const unsubscribers = [
-    ...followChannel(session, queue, channel),
-    ...followAllChannels(queue, pausedByControls, showState)
-  ];
-
-  const current = getCurrentAudioInfo(queue, channel);
-  if (current) setMetadata(session, current);
+  const unsubscribers = followAllChannels(queue, pausedByControls, showState);
   showState();
 
   return (): void => {
@@ -234,46 +221,48 @@ const actionHandlers = (
 };
 
 /**
- * Keeps the session's metadata and position in step with the connected channel. The listeners
- * stay through destroyAllChannels, so the controls keep working after a reset.
+ * The channel whose item the controls show: the connected one while it has an item, otherwise a
+ * channel that is playing, otherwise one the controls paused (so play is offered for it).
  */
-const followChannel = (
-  session: MediaSession,
+const shownChannel = (
   queue: AudioQueue,
-  channel: number
-): Unsubscribe[] => [
-  onAudioStart(
-    queue,
-    channel,
-    keepAcrossReset((info: AudioStartInfo) => setMetadata(session, info))
-  ),
-  onAudioResume(
-    queue,
-    channel,
-    keepAcrossReset((_channel: number, info: AudioInfo) => setPosition(session, info))
-  ),
-  onAudioPause(
-    queue,
-    channel,
-    keepAcrossReset((_channel: number, info: AudioInfo) => setPosition(session, info))
-  ),
-  onAudioProgress(
-    queue,
-    channel,
-    keepAcrossReset((info: AudioInfo) => setPosition(session, info))
-  ),
-  onAudioComplete(
-    queue,
-    channel,
-    keepAcrossReset((info: AudioCompleteInfo) => {
-      if (info.remainingInQueue === 0) session.metadata = null;
-    })
-  )
-];
+  channel: number,
+  pausedByControls: PausedByControls
+): number | undefined => {
+  if (getCurrentAudioInfo(queue, channel)) return channel;
+  return playingChannels(queue)[0] ?? [...pausedByControls].sort((a, b) => a - b)[0];
+};
 
 /**
- * Keeps the play/pause state in step with every channel. A channel that resumes, or moves on to
- * another item, is no longer one for the play button to resume.
+ * Makes the function that brings the controls up to date: the shown item's title and artwork (set
+ * again only when the item changes), the play/pause state, and the position. It runs on every
+ * event of every channel, which also puts the state right again when the browser changes it by
+ * itself (iOS shows "paused" once the sound it was tracking ends, while another still plays).
+ */
+const shower = (
+  session: MediaSession,
+  queue: AudioQueue,
+  channel: number,
+  pausedByControls: PausedByControls
+): (() => void) => {
+  let shownItem = '';
+  return (): void => {
+    const shown = shownChannel(queue, channel, pausedByControls);
+    const info = shown === undefined ? null : getCurrentAudioInfo(queue, shown);
+    const item = info ? `${String(shown)}:${String(info.id)}` : '';
+    if (item !== shownItem) {
+      shownItem = item;
+      if (info) setMetadata(session, info);
+      else session.metadata = null;
+    }
+    session.playbackState = playbackState(queue, channel, pausedByControls);
+    if (info) setPosition(session, info);
+  };
+};
+
+/**
+ * Keeps the controls in step with every channel. A channel that resumes, or moves on to another
+ * item, is no longer one for the play button to resume.
  */
 const followAllChannels = (
   queue: AudioQueue,
@@ -289,6 +278,7 @@ const followAllChannels = (
     return [
       onAudioStart(queue, number, show),
       onAudioPause(queue, number, show),
+      onAudioProgress(queue, number, show),
       onAudioResume(queue, number, forget),
       onAudioComplete(queue, number, forget)
     ];

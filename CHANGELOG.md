@@ -23,9 +23,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   queued, one `AutoplayBlocked` error is reported, and playback starts on the next pointer or key
   press. `unlockAudio()` does the same from your own handler.
 - **Load timeout** (`loadTimeoutMs`, default 15s): an item that never starts is skipped with a
-  `Timeout` error instead of stalling the channel forever. A resume that never starts (iOS can drop
-  play() calls made while the page is in the background) reports the channel paused again, so it
-  can be resumed; the debug log says why.
+  `Timeout` error instead of stalling the channel forever. A resume that iOS drops while the page
+  is hidden is played again once the page is visible; one that still never starts reports the
+  channel paused again, so it can be resumed. The debug log says why.
 - **Prefetching** (`prefetchCount`, default 1): only the playing item and the next one are loaded;
   later items are not downloaded until they are close to playing.
 - `AudioCompleteInfo.reason` (`'ended' | 'stopped' | 'error'`), `QueueItem.id`,
@@ -47,8 +47,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   (`historySize` config; lowering it trims the history).
 - **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable). Play
   and pause act on every channel (play resumes only what pause paused); stop clears the connected
-  channel and pauses the rest; seek, next and previous act on the connected channel. Keeps
-  working through `destroyAllChannels()`.
+  channel and pauses the rest; seek, next and previous act on the connected channel. While the
+  connected channel is empty, the item of a channel that still plays is shown. Keeps working
+  through `destroyAllChannels()`.
 - **Audio sprites and segments**: `endAt` option (with `startAt`; segments can loop) and
   `defineSprite(src, { name: [startMs, endMs] })` (tree-shakable). If a `startAt` seek is
   ignored (a server without HTTP Range support), it is retried when playback starts and a warning

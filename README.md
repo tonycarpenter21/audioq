@@ -242,7 +242,8 @@ The operating system shows one set of controls for all of a page's audio, so pau
 playing channel, and play resumes the channels it paused (channels your app paused stay paused).
 When the controls paused nothing, play resumes the connected channel. Stop clears the connected
 channel's queue and pauses the other channels. Seek, next and previous act on the connected
-channel, and the controls show "playing" while any channel plays.
+channel, and the controls show "playing" while any channel plays. While the connected channel is
+empty, the item of a channel that is still playing is shown.
 
 ```ts
 const disconnect = connectMediaSession({ channel: 0, seekOffsetMs: 15000 });

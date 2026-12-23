@@ -1141,12 +1141,34 @@ export class QueueEngine {
   watchResume(channel: Channel, item: Item): void {
     const timeoutMs = this.config.loadTimeoutMs;
     if (!item.started || timeoutMs <= 0) return;
+    this.retryWhenVisible(channel, item);
     this.clearLoadTimer(item);
     item.loadTimer = setTimeout(() => {
       item.loadTimer = undefined;
       if (channel.head !== item || item.settled || item.blocked || channel.paused) return;
       if (item.element?.paused === true) this.pauseStalled(channel, item);
     }, timeoutMs);
+  }
+
+  /**
+   * A resume asked for while the page is hidden can be dropped by iOS (measured: a lock-screen play
+   * press that reached the page as it woke restarted only one of two channels). Once the page is
+   * visible, a channel that should be playing but whose element is still paused is played again.
+   */
+  retryWhenVisible(channel: Channel, item: Item): void {
+    if (typeof document === 'undefined' || !document.hidden) return;
+    const onVisible = (): void => {
+      if (document.hidden) return;
+      dispose();
+      const stalled = !channel.paused && item.element?.paused === true;
+      if (channel.head !== item || item.settled || item.blocked || !stalled) return;
+      this.debugLog(channel, `${item.fileName} did not resume while hidden; playing it again`);
+      void this.play(channel, item);
+      // play() clears the item's timer; watch this attempt as well.
+      this.watchResume(channel, item);
+    };
+    const dispose = listen(document, 'visibilitychange', onVisible);
+    item.disposers.push(dispose);
   }
 
   /** A resume that did not start: the channel reports paused again, so resuming works. */
