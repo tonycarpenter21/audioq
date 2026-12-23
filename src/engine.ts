@@ -579,9 +579,16 @@ export class QueueEngine {
   }
 
   onPlayRejected(channel: Channel, item: Item, error: unknown): void {
+    const { message, name } = toError(error, '');
+    this.debugLog(channel, `play() of ${item.fileName} was refused: ${name} ${message}`.trim());
     if (channel.head !== item || item.settled || channel.paused) return;
     const type = categorizePlayError(error);
-    if (type === null) return; // play() was interrupted by pause() or a source change
+    if (type === null) {
+      // Interrupted. Usually by a pause or a source change; but if the channel should be playing and
+      // the element stayed paused, nothing will start it again.
+      if (item.started && item.element?.paused === true) this.pauseStalled(channel, item);
+      return;
+    }
     if (type === AudioErrorType.AutoplayBlocked) {
       this.clearLoadTimer(item);
       if (!item.blocked) {
@@ -1125,6 +1132,32 @@ export class QueueEngine {
     this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, item));
   }
 
+  /**
+   * Checks, `loadTimeoutMs` after a resume, that the item really plays again. iOS can drop a play()
+   * call made while the page is in the background (measured: of two channels resumed by one
+   * lock-screen press, one stayed silent); the channel would then claim to play and could not be
+   * resumed.
+   */
+  watchResume(channel: Channel, item: Item): void {
+    const timeoutMs = this.config.loadTimeoutMs;
+    if (!item.started || timeoutMs <= 0) return;
+    this.clearLoadTimer(item);
+    item.loadTimer = setTimeout(() => {
+      item.loadTimer = undefined;
+      if (channel.head !== item || item.settled || item.blocked || channel.paused) return;
+      if (item.element?.paused === true) this.pauseStalled(channel, item);
+    }, timeoutMs);
+  }
+
+  /** A resume that did not start: the channel reports paused again, so resuming works. */
+  pauseStalled(channel: Channel, item: Item): void {
+    this.debugLog(channel, `${item.fileName} did not resume; the channel is paused`);
+    channel.paused = true;
+    item.playRequested = false;
+    this.clearLoadTimer(item);
+    this.emitter.emit('pause', channel.channelNumber, this.describeHead(channel, item));
+  }
+
   /** Pauses a channel now (shared by pauseChannel, fades and pauseWhenHidden). */
   pauseNow(channel: Channel): void {
     const head = channel.head;
@@ -1165,6 +1198,7 @@ export class QueueEngine {
     channel.hiddenPause = false;
     this.prepareResume(head);
     const attempt = channel.gapTimer === undefined ? this.play(channel, head) : undefined;
+    if (attempt) this.watchResume(channel, head);
     this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, head));
     if (attempt) await settleWithin(attempt, this.config.loadTimeoutMs);
   }

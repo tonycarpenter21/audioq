@@ -206,7 +206,10 @@ export interface QueueConfig {
   defaultMaxQueueSize?: number | undefined;
   /** When a channel is full, drop the oldest waiting item instead of rejecting the new one. */
   dropOldestWhenFull: boolean;
-  /** Milliseconds the front item may take to start before it is skipped with a timeout error. */
+  /**
+   * Milliseconds the front item may take to start before it is skipped with a timeout error. A
+   * resumed item that has not played again after this long reports its channel paused again.
+   */
   loadTimeoutMs: number;
   /** Logger for warnings and listener errors. `null` silences the library. */
   logger: Logger | null;

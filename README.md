@@ -529,19 +529,19 @@ All Web Audio routing shares one `AudioContext`, closed by `destroyAllChannels()
 
 `createAudioQueue(config)` and `setQueueConfig(config)` accept:
 
-| Option                | Default   | Description                                                     |
-| --------------------- | --------- | --------------------------------------------------------------- |
-| `debug`               | `false`   | Log every event (except progress) via `logger.debug`.           |
-| `defaultMaxQueueSize` | unlimited | Items per channel, including the playing one.                   |
-| `dropOldestWhenFull`  | `false`   | Drop the oldest waiting item instead of rejecting a new one.    |
-| `historySize`         | `20`      | Finished items remembered per channel for `getHistory`.         |
-| `loadTimeoutMs`       | `15000`   | Skip an item that has not started after this long (0 disables). |
-| `logger`              | `console` | Where warnings go; `null` silences the library.                 |
-| `maxChannels`         | `64`      | Number of channels (`MAX_CHANNELS`).                            |
-| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible.            |
-| `prefetchCount`       | `1`       | Waiting items to preload ahead of the current one (not on iOS). |
-| `showQueueWarnings`   | `true`    | Warn when a queue limit is reached.                             |
-| `webAudio`            | `'auto'`  | `'auto'`, `'force'` or `'off'` (see iOS).                       |
+| Option                | Default   | Description                                                                                                                 |
+| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `debug`               | `false`   | Log every event (except progress) via `logger.debug`.                                                                       |
+| `defaultMaxQueueSize` | unlimited | Items per channel, including the playing one.                                                                               |
+| `dropOldestWhenFull`  | `false`   | Drop the oldest waiting item instead of rejecting a new one.                                                                |
+| `historySize`         | `20`      | Finished items remembered per channel for `getHistory`.                                                                     |
+| `loadTimeoutMs`       | `15000`   | Skip an item that has not started after this long (0 disables). A resume that has not started by then reports paused again. |
+| `logger`              | `console` | Where warnings go; `null` silences the library.                                                                             |
+| `maxChannels`         | `64`      | Number of channels (`MAX_CHANNELS`).                                                                                        |
+| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible.                                                                        |
+| `prefetchCount`       | `1`       | Waiting items to preload ahead of the current one (not on iOS).                                                             |
+| `showQueueWarnings`   | `true`    | Warn when a queue limit is reached.                                                                                         |
+| `webAudio`            | `'auto'`  | `'auto'`, `'force'` or `'off'` (see iOS).                                                                                   |
 
 ### Debugging
 

@@ -23,7 +23,9 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   queued, one `AutoplayBlocked` error is reported, and playback starts on the next pointer or key
   press. `unlockAudio()` does the same from your own handler.
 - **Load timeout** (`loadTimeoutMs`, default 15s): an item that never starts is skipped with a
-  `Timeout` error instead of stalling the channel forever.
+  `Timeout` error instead of stalling the channel forever. A resume that never starts (iOS can drop
+  play() calls made while the page is in the background) reports the channel paused again, so it
+  can be resumed; the debug log says why.
 - **Prefetching** (`prefetchCount`, default 1): only the playing item and the next one are loaded;
   later items are not downloaded until they are close to playing.
 - `AudioCompleteInfo.reason` (`'ended' | 'stopped' | 'error'`), `QueueItem.id`,

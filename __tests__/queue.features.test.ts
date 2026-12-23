@@ -982,3 +982,59 @@ describe('history size', () => {
     expect(getHistory(queue).map((entry) => entry.fileName)).toEqual(['b.mp3']);
   });
 });
+
+describe('a resume that does not start', () => {
+  test('a refused play() puts the channel back to paused, and resuming works again', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    const paused = jest.fn();
+    onAudioPause(queue, 0, paused);
+    audioAt(0).playBehavior = 'abort';
+    await resumeChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith(
+      'audioq [channel 0] play() of a.mp3 was refused: AbortError Interrupted by pause()'
+    );
+    expect(debug).toHaveBeenCalledWith(
+      'audioq [channel 0] a.mp3 did not resume; the channel is paused'
+    );
+    audioAt(0).playBehavior = 'resolve';
+    await resumeChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(audioAt(0).paused).toBe(false);
+  });
+
+  test('a play() that never settles puts the channel back to paused after loadTimeoutMs', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    const element = audioAt(0);
+    element.play = function (this: FakeAudio): Promise<void> {
+      this.playCalls++;
+      return new Promise<void>(() => undefined); // the element stays paused
+    };
+    void resumeChannel(queue);
+    await advance(990);
+    expect(isChannelPaused(queue)).toBe(false);
+    await advance(20);
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a resume that starts normally is left alone', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    await resumeChannel(queue);
+    await advance(2000);
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(audioAt(0).paused).toBe(false);
+  });
+});

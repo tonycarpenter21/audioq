@@ -74,6 +74,12 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
 - The reported position stands still for about 100 ms shortly after a sound starts.
 - A crossfade needs the outgoing sound routed (iOS ignores element volume); unrouted, the next item
   starts when the current one ends instead.
+- With everything paused and the phone locked, iOS soon suspends the page (its timers stop): a
+  lock-screen play press then reaches audioq only when the page wakes (unlock), and the widget may
+  switch to another app meanwhile (measured once, after about a minute paused).
+- A play() made while the page is in the background can be dropped: of two channels resumed by
+  one lock-screen press as the page woke, only the connected one started (measured once). A
+  resume that does not start reports its channel paused again (`watchResume`).
 - iOS shows one lock-screen widget for all of a page's audio and sends its buttons to
   `connectMediaSession`'s handlers, so play and pause act on every channel; seek, next and
   previous act on the connected channel.
