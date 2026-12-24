@@ -1,0 +1,6 @@
+{
+  "main": "../dist/cjs/queue.js",
+  "module": "../dist/esm/queue.js",
+  "types": "../dist/types/queue.d.ts",
+  "sideEffects": false
+}
