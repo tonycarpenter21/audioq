@@ -64,7 +64,8 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
 - A sound routed through Web Audio goes silent when the page is hidden or the phone locks, so
   `webAudio: 'auto'` routes a sound only once it needs it (volume between 0 and 1, panning, an
   analyzer). Routing a sound that is already playing stalls it for about 150-500 ms; starting the
-  AudioContext early does not help. `setChannelWebAudio(channel, 'force' | 'off')` lets an app
+  AudioContext early does not help, and neither does handing off to a second, already-routed copy
+  of the sound: the copy stalls too (up to 1.7 s) and drifts 120-500 ms behind. `setChannelWebAudio(channel, 'force' | 'off')` lets an app
   choose per channel.
 - Resuming a paused element with `play()` jumps about 0.5 s ahead (plain) or replays buffered
   audio (routed). audioq reloads the element and seeks back (`reloadAtPosition`). iOS repeats a
