@@ -465,8 +465,7 @@ export async function pauseWithFade(
   const engine = engineOf(queue);
   const channel = engine.existing(channelNumber);
   if (!channel?.head) return;
-  // An explicit pause replaces a pause made because the page was hidden.
-  channel.hiddenPause = false;
+  engine.markPausedByApp(channel);
   if (channel.paused) return;
   const preset = getFadeConfig(fadeType);
   channel.lastFade = { duration, fadeType };
@@ -491,21 +490,7 @@ export async function resumeWithFade(
 ): Promise<void> {
   const engine = engineOf(queue);
   const channel = engine.existing(channelNumber);
-  const head = channel?.head;
-  if (!channel || !head) return;
-  if (!channel.paused && !channel.pendingPause) return;
-  const { curve, length } = engine.resumeFadeSettings(channel, fadeType, duration);
-  channel.pendingPause = false;
-  channel.fadeTween?.cancel();
-  if (channel.paused) {
-    channel.fadeFactor = 0;
-    channel.paused = false;
-    channel.hiddenPause = false;
-    engine.prepareResume(head);
-    if (channel.gapTimer === undefined) void engine.play(channel, head);
-    engine.emitter.emit('resume', channel.channelNumber, engine.describeHead(channel, head));
-  }
-  await engine.fade(channel, 1, length, curve);
+  if (channel) await engine.resumeWithFade(channel, fadeType, duration);
 }
 
 /**

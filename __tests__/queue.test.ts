@@ -2108,6 +2108,13 @@ describe('Web Audio routing', () => {
       expect(audioAt(0).currentTime).toBe(3);
     });
 
+    test('the queue snapshot keeps the duration while the element reloads', async () => {
+      const queue = await pausedAtThreeSeconds();
+      await resumeChannel(queue, 0);
+      expect(getCurrentAudioInfo(queue, 0)?.duration).toBe(10000);
+      expect(getQueueSnapshot(queue, 0)?.items[0]?.duration).toBe(10000);
+    });
+
     test('a seek while reloading moves where it resumes', async () => {
       const queue = await pausedAtThreeSeconds();
       await resumeChannel(queue, 0);

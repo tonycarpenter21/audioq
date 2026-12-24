@@ -288,6 +288,13 @@ play from the lock screen fires `onAudioResume`. Set `pauseWhenHidden: true` to 
 channels while the page is hidden and resume them when it is visible again; a channel paused
 while hidden (by your app or the lock screen), or whose pause was fading out, stays paused.
 
+A resume does not always start: the network may be gone, and iOS can drop a `play()` made while
+the page is in the background (a lock-screen press that reaches the page as it wakes). A resume
+that has not started playing after `loadTimeoutMs` is paused again: the channel reports paused
+and `onAudioPause` fires, so the next resume works. A resume made while the page is hidden is
+also tried again once the page is visible, unless it played or your app paused the channel in
+the meantime. Every kind of resume behaves this way, with or without a fade.
+
 ## Volume
 
 Output volume is **channel volume × item volume × global volume × ducking × fade**. Each part is
@@ -491,6 +498,10 @@ handler instead:
 button.addEventListener('click', () => unlockAudio());
 ```
 
+`resumeChannel` (and the lock-screen play button) tries a blocked item again as well. A resume
+the browser refuses for the same reason (one made by a timer, for example) reports
+`AutoplayBlocked` and leaves the channel paused, so the next resume starts it.
+
 ## iOS and Web Audio
 
 iOS ignores `HTMLAudioElement.volume`, so volume, fades and ducking there need the Web Audio API.
@@ -539,7 +550,7 @@ All Web Audio routing shares one `AudioContext`, closed by `destroyAllChannels()
 | `loadTimeoutMs`       | `15000`   | Skip an item that has not started after this long (0 disables). A resume that has not started by then reports paused again. |
 | `logger`              | `console` | Where warnings go; `null` silences the library.                                                                             |
 | `maxChannels`         | `64`      | Number of channels (`MAX_CHANNELS`).                                                                                        |
-| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible.                                                                        |
+| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible (or when the option is switched off).                                   |
 | `prefetchCount`       | `1`       | Waiting items to preload ahead of the current one (not on iOS).                                                             |
 | `showQueueWarnings`   | `true`    | Warn when a queue limit is reached.                                                                                         |
 | `webAudio`            | `'auto'`  | `'auto'`, `'force'` or `'off'` (see iOS).                                                                                   |

@@ -207,8 +207,9 @@ export interface QueueConfig {
   /** When a channel is full, drop the oldest waiting item instead of rejecting the new one. */
   dropOldestWhenFull: boolean;
   /**
-   * Milliseconds the front item may take to start before it is skipped with a timeout error. A
-   * resumed item that has not played again after this long reports its channel paused again.
+   * Milliseconds the front item may take to start before it is skipped with a timeout error
+   * (0 waits without a limit). A resumed item that has not played again after this long is paused
+   * again, and its channel reports paused.
    */
   loadTimeoutMs: number;
   /** Logger for warnings and listener errors. `null` silences the library. */
@@ -219,7 +220,7 @@ export interface QueueConfig {
   historySize: number;
   /**
    * Pause playing channels while the page is hidden (tab switched, phone locked) and resume them
-   * when it is visible again.
+   * when it is visible again, or when this option is switched off.
    */
   pauseWhenHidden: boolean;
   /** How many items after the playing one are preloaded. The rest are not fetched until needed. */

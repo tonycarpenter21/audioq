@@ -30,6 +30,7 @@ const item = (overrides: Partial<Item> = {}): Item => ({
   positionTimer: undefined,
   resolveFinished: jest.fn(),
   resolveStarted: jest.fn(),
+  retryListener: undefined,
   route: undefined,
   segmentStart: 0,
   settled: false,
@@ -117,6 +118,18 @@ describe('Channel', () => {
     expect(channel.describeItems()[0]?.isCurrentlyPlaying).toBe(false);
   });
 
+  test('describeItems keeps the remembered duration while an element reloads', () => {
+    const channel = new Channel(0);
+    const element = new FakeAudio('/a.mp3'); // its duration is unknown until it has loaded again
+    channel.items.push(
+      item({
+        element: element as unknown as HTMLAudioElement,
+        reloading: { durationMs: 2000, positionMs: 500 }
+      })
+    );
+    expect(channel.describeItems()[0]?.duration).toBe(2000);
+  });
+
   test('pausing holds the volume transition and resuming releases it', () => {
     const channel = new Channel(0);
     const tween = fakeTween();
@@ -126,6 +139,17 @@ describe('Channel', () => {
     expect(tween.hold).toHaveBeenCalledTimes(1);
     channel.paused = false;
     expect(tween.release).toHaveBeenCalledTimes(1);
+  });
+
+  test('a channel that plays again is no longer interrupted', () => {
+    const channel = new Channel(0);
+    expect(channel.interrupted).toBe(false);
+    channel.paused = true;
+    channel.interrupted = true;
+    channel.paused = true;
+    expect(channel.interrupted).toBe(true);
+    channel.paused = false;
+    expect(channel.interrupted).toBe(false);
   });
 });
 

@@ -319,6 +319,7 @@ export class QueueEngine {
       reloading: undefined,
       resolveFinished,
       resolveStarted,
+      retryListener: undefined,
       route: undefined,
       settled: false,
       started: false
@@ -563,6 +564,7 @@ export class QueueEngine {
   onPlaying(channel: Channel, item: Item): void {
     item.blocked = false;
     this.clearLoadTimer(item);
+    this.cancelRetry(item);
     if (!this.hasBlockedItems()) this.disarmUnlock();
     if (item.started) return;
     this.checkStartAt(item);
@@ -590,16 +592,28 @@ export class QueueEngine {
       return;
     }
     if (type === AudioErrorType.AutoplayBlocked) {
-      this.clearLoadTimer(item);
-      if (!item.blocked) {
-        item.blocked = true;
-        this.emitError(channel, item, type, toError(error, 'Autoplay was blocked'), 0);
-      }
-      // An error listener may have skipped or stopped the item; then nothing waits for a gesture.
-      if (channel.head === item) this.armUnlock();
+      this.onAutoplayBlocked(channel, item, toError(error, 'Autoplay was blocked'));
       return;
     }
     this.fail(channel, item, type, toError(error, 'Playback failed'));
+  }
+
+  /**
+   * The browser refused to play without a user gesture. An item that has never played waits for
+   * one (`blocked`; see unlockBlocked). One that has played before was resumed without a gesture
+   * (by a timer, or as the page became visible): its channel reports paused again, so any resume
+   * can start it.
+   */
+  onAutoplayBlocked(channel: Channel, item: Item, error: Error): void {
+    this.clearLoadTimer(item);
+    if (!item.blocked) {
+      item.blocked = !item.started;
+      this.emitError(channel, item, AudioErrorType.AutoplayBlocked, error, 0);
+    }
+    // An error listener may have skipped, stopped or paused the item; then nothing is left to do.
+    if (channel.head !== item || channel.paused) return;
+    if (item.started) this.pauseStalled(channel, item);
+    else this.armUnlock();
   }
 
   onElementError(channel: Channel, item: Item): void {
@@ -921,6 +935,7 @@ export class QueueEngine {
   /** Frees an item's element (network, decoder, listeners, Web Audio) but keeps it queued. */
   unload(item: Item): void {
     this.clearLoadTimer(item);
+    this.cancelRetry(item);
     if (item.positionTimer !== undefined) clearTimeout(item.positionTimer);
     item.positionTimer = undefined;
     item.disposers.forEach((dispose) => dispose());
@@ -932,14 +947,25 @@ export class QueueEngine {
     item.playRequested = false;
   }
 
+  /**
+   * Waits `loadTimeoutMs` for the `playing` event that follows every play() that works. An item
+   * that has never played is skipped with a Timeout error. One that has played before stays in the
+   * queue and its channel reports paused again: its resume never started, whether play() was
+   * dropped (iOS does that to calls made while the page is in the background; measured: of two
+   * channels resumed by one lock-screen press, one stayed silent) or is still waiting for data.
+   * An item owed a retry once the page is visible (retryWhenVisible) is kept the same way.
+   */
   startLoadTimer(channel: Channel, item: Item): void {
     this.clearLoadTimer(item);
     const timeoutMs = this.config.loadTimeoutMs;
-    if (item.started || timeoutMs <= 0) return;
+    if (timeoutMs <= 0) return;
     item.loadTimer = setTimeout(() => {
       item.loadTimer = undefined;
-      if (channel.head !== item || item.settled || item.started || item.blocked) return;
-      if (channel.paused) return;
+      if (channel.head !== item || item.settled || item.blocked || channel.paused) return;
+      if (item.started || item.retryListener) {
+        this.pauseStalled(channel, item);
+        return;
+      }
       const error = new Error(`Audio did not start within ${timeoutMs}ms`);
       this.fail(channel, item, AudioErrorType.Timeout, error);
     }, timeoutMs);
@@ -988,10 +1014,22 @@ export class QueueEngine {
     };
   }
 
-  resetFade(channel: Channel): void {
+  /** Fades a channel in (or back in) for a resume, which also ends a pause still fading out. */
+  fadeIn(
+    channel: Channel,
+    fadeType: FadeType | undefined,
+    duration: number | undefined
+  ): Promise<boolean> {
+    const { curve, length } = this.resumeFadeSettings(channel, fadeType, duration);
+    channel.pendingPause = false;
+    return this.fade(channel, 1, length, curve);
+  }
+
+  /** Ends any pause or resume fade and sets the fade factor (1 is full volume). */
+  resetFade(channel: Channel, fadeFactor: number = 1): void {
     channel.fadeTween?.cancel();
     channel.fadeTween = undefined;
-    channel.fadeFactor = 1;
+    channel.fadeFactor = fadeFactor;
     this.applyGain(channel);
   }
 
@@ -1094,19 +1132,15 @@ export class QueueEngine {
     }
   }
 
-  /** The browser or OS paused playback (phone call, headphones unplugged, media controls). */
+  /**
+   * The browser or OS paused playback (phone call, headphones unplugged, media controls). A `pause`
+   * event arrives a moment after the element pauses, so one from our own pause() can arrive after a
+   * resume that followed it at once: only an element that is still paused counts.
+   */
   onElementPause(channel: Channel, item: Item, element: HTMLAudioElement): void {
     // Our own pauses set channel.paused first; the pause fired right before `ended` is not one.
-    if (channel.paused || element.ended || !item.started) return;
-    this.debugLog(channel, 'the browser or OS paused playback (not audioq)');
-    // A pause that was fading out is now done; left running, its flag would keep the channel
-    // paused on the next item after a resume.
-    channel.fadeTween?.cancel();
-    channel.pendingPause = false;
-    channel.paused = true;
-    item.playRequested = false;
-    this.clearLoadTimer(item);
-    this.emitter.emit('pause', channel.channelNumber, this.describeHead(channel, item));
+    if (channel.paused || !element.paused || element.ended || !item.started) return;
+    this.pauseInterrupted(channel, item, 'the browser or OS paused playback (not audioq)');
   }
 
   /** Writes a line to the debug log (`debug: true`), next to the event lines. */
@@ -1133,59 +1167,73 @@ export class QueueEngine {
   }
 
   /**
-   * Checks, `loadTimeoutMs` after a resume, that the item really plays again. iOS can drop a play()
-   * call made while the page is in the background (measured: of two channels resumed by one
-   * lock-screen press, one stayed silent); the channel would then claim to play and could not be
-   * resumed.
-   */
-  watchResume(channel: Channel, item: Item): void {
-    const timeoutMs = this.config.loadTimeoutMs;
-    if (!item.started || timeoutMs <= 0) return;
-    this.retryWhenVisible(channel, item);
-    this.clearLoadTimer(item);
-    item.loadTimer = setTimeout(() => {
-      item.loadTimer = undefined;
-      if (channel.head !== item || item.settled || item.blocked || channel.paused) return;
-      if (item.element?.paused === true) this.pauseStalled(channel, item);
-    }, timeoutMs);
-  }
-
-  /**
    * A resume asked for while the page is hidden can be dropped by iOS (measured: a lock-screen play
-   * press that reached the page as it woke restarted only one of two channels). Once the page is
-   * visible, a channel that should be playing but whose element is still paused is played again.
+   * press that reached the page as it woke restarted only one of two channels). The item is then
+   * owed another play() once the page is visible. Three things settle the debt first: the item
+   * really plays (`playing`), the app pauses the channel, or the item is unloaded (cancelRetry).
+   * The debt survives the channel reporting paused in the meantime (the browser paused the element,
+   * or the resume timed out): the retry resumes it.
    */
   retryWhenVisible(channel: Channel, item: Item): void {
-    if (typeof document === 'undefined' || !document.hidden) return;
-    const onVisible = (): void => {
+    if (item.retryListener || typeof document === 'undefined' || !document.hidden) return;
+    item.retryListener = listen(document, 'visibilitychange', () => {
       if (document.hidden) return;
-      dispose();
-      const stalled = !channel.paused && item.element?.paused === true;
-      if (channel.head !== item || item.settled || item.blocked || !stalled) return;
+      this.cancelRetry(item);
+      if (channel.head !== item || item.element?.paused !== true) return;
       this.debugLog(channel, `${item.fileName} did not resume while hidden; playing it again`);
-      void this.play(channel, item);
-      // play() clears the item's timer; watch this attempt as well.
-      this.watchResume(channel, item);
-    };
-    const dispose = listen(document, 'visibilitychange', onVisible);
-    item.disposers.push(dispose);
+      // A channel paused here was not paused by the app: the app's pauses cancel the retry.
+      if (channel.paused) void this.unpause(channel, item);
+      else void this.play(channel, item);
+    });
+  }
+
+  /** Forgets the retry owed to a resume made while the page was hidden (see retryWhenVisible). */
+  cancelRetry(item: Item): void {
+    item.retryListener?.();
+    item.retryListener = undefined;
   }
 
   /** A resume that did not start: the channel reports paused again, so resuming works. */
   pauseStalled(channel: Channel, item: Item): void {
-    this.debugLog(channel, `${item.fileName} did not resume; the channel is paused`);
+    this.pauseInterrupted(channel, item, `${item.fileName} did not resume; the channel is paused`);
+  }
+
+  /**
+   * Marks a channel paused by something other than the app (`interrupted`), for the reason given
+   * (written to the debug log). The element is paused too: one still waiting for data would
+   * otherwise start by itself later, on a channel that reports paused.
+   */
+  pauseInterrupted(channel: Channel, item: Item, reason: string): void {
+    this.debugLog(channel, reason);
+    // A pause that was fading out is now done; left running, its flag would keep the channel
+    // paused on the next item after a resume. The pause is then the one the app asked for.
+    const pausedByApp = channel.pendingPause;
+    channel.fadeTween?.cancel();
+    channel.pendingPause = false;
     channel.paused = true;
+    channel.interrupted = !pausedByApp;
     item.playRequested = false;
     this.clearLoadTimer(item);
+    item.element?.pause();
     this.emitter.emit('pause', channel.channelNumber, this.describeHead(channel, item));
+  }
+
+  /**
+   * The app asked for a pause. Whatever paused the channel before (the page being hidden, the
+   * browser or OS, a resume that stalled), it is paused by the app's choice from here on, so
+   * nothing resumes it by itself: not the page showing again, and not a retry of a dropped resume.
+   */
+  markPausedByApp(channel: Channel): void {
+    channel.hiddenPause = false;
+    channel.interrupted = false;
+    if (channel.head) this.cancelRetry(channel.head);
   }
 
   /** Pauses a channel now (shared by pauseChannel, fades and pauseWhenHidden). */
   pauseNow(channel: Channel): void {
     const head = channel.head;
-    // An explicit pause replaces a pause made because the page was hidden, so showing the page
-    // again does not resume it (a hidden pause marks itself again after this).
-    channel.hiddenPause = false;
+    // A pause made because the page was hidden marks itself again after this.
+    this.markPausedByApp(channel);
     if (!head || channel.paused) return;
     channel.fadeTween?.cancel();
     this.stopOutgoing(channel);
@@ -1198,31 +1246,62 @@ export class QueueEngine {
   }
 
   /**
+   * Un-pauses a channel and plays its current item: the part every resume shares. The play() is
+   * watched (startLoadTimer) and, when made while the page is hidden, retried once the page is
+   * visible (retryWhenVisible).
+   * @param fadeFactor - Where the volume starts: 1 (full), or 0 for a resume that fades in
+   * @returns The play() attempt, or undefined while the channel waits out a gap between items
+   */
+  unpause(channel: Channel, head: Item, fadeFactor: number = 1): Promise<void> | undefined {
+    this.resetFade(channel, fadeFactor);
+    channel.paused = false;
+    channel.pendingPause = false;
+    channel.hiddenPause = false;
+    this.prepareResume(head);
+    const attempt = channel.gapTimer === undefined ? this.play(channel, head) : undefined;
+    if (attempt) this.retryWhenVisible(channel, head);
+    this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, head));
+    return attempt;
+  }
+
+  /**
    * Resumes a paused channel, or cancels a pause that is still fading out. Resolves once the
    * browser accepted or refused playback, or after `loadTimeoutMs` at most.
    */
   async resumeNow(channel: Channel): Promise<void> {
     const head = channel.head;
     if (!head) return;
-    if (!channel.paused) {
+    if (channel.pendingPause) {
       // Resumed while a pause is still fading out: fade back in from where it got to, rather than
       // jumping to full volume.
-      if (channel.pendingPause) {
-        channel.pendingPause = false;
-        const { curve, length } = this.resumeFadeSettings(channel, undefined, undefined);
-        void this.fade(channel, 1, length, curve);
-      }
+      void this.fadeIn(channel, undefined, undefined);
       return;
     }
-    this.resetFade(channel);
-    channel.paused = false;
-    channel.pendingPause = false;
-    channel.hiddenPause = false;
-    this.prepareResume(head);
-    const attempt = channel.gapTimer === undefined ? this.play(channel, head) : undefined;
-    if (attempt) this.watchResume(channel, head);
-    this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, head));
+    let attempt: Promise<void> | undefined;
+    if (channel.paused) attempt = this.unpause(channel, head);
+    // Not paused, but waiting for a user gesture: the caller may be one (a lock-screen button).
+    else if (head.blocked) attempt = this.play(channel, head);
     if (attempt) await settleWithin(attempt, this.config.loadTimeoutMs);
+  }
+
+  /**
+   * Resumes a paused channel and fades it in, or fades a pause that is still fading out back in.
+   * Resolves when the fade ends.
+   */
+  async resumeWithFade(
+    channel: Channel,
+    fadeType: FadeType | undefined,
+    duration: number | undefined
+  ): Promise<void> {
+    const head = channel.head;
+    if (!head) return;
+    if (!channel.paused && !channel.pendingPause) {
+      // Nothing to fade in; an item waiting for a user gesture is tried again, as by resumeNow.
+      await this.resumeNow(channel);
+      return;
+    }
+    if (channel.paused) void this.unpause(channel, head, 0);
+    await this.fadeIn(channel, fadeType, duration);
   }
 
   readonly onVisibilityChange = (): void => {
@@ -1246,8 +1325,15 @@ export class QueueEngine {
     const wanted = this.config.pauseWhenHidden;
     if (wanted === this.visibilityArmed) return;
     this.visibilityArmed = wanted;
-    if (wanted) document.addEventListener('visibilitychange', this.onVisibilityChange);
-    else document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    if (wanted) {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      return;
+    }
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    // Nothing waits for the page to show again, so the channels paused for a hidden page resume.
+    this.channels.forEach((channel) => {
+      if (channel.hiddenPause) void this.resumeNow(channel);
+    });
   }
 
   /** Stops a channel and forgets it, synchronously (no awaits, so nothing can interleave). */
@@ -1476,3 +1562,20 @@ export class QueueEngine {
     });
   }
 }
+
+/**
+ * The channels of a queue that something other than the app paused: the browser or OS paused the
+ * element (a phone call, unplugged headphones, another app taking over the audio), or a resume
+ * never started (see QueueEngine.pauseInterrupted). A channel leaves the list when it resumes,
+ * when the app pauses it (pauseChannel, pauseWithFade) and when its queue is cleared. The
+ * lock-screen controls use it: their play button also resumes these channels.
+ * @param queue - A queue made with createAudioQueue() (queue.ts imports this module, so its
+ * AudioQueue type is not named here)
+ * @returns Channel numbers in ascending order
+ * @internal
+ */
+export const interruptedChannels = (queue: object): number[] =>
+  [...(queue as QueueEngine).channels.values()]
+    .filter((channel) => channel.interrupted)
+    .map((channel) => channel.channelNumber)
+    .sort((a, b) => a - b);

@@ -32,6 +32,7 @@ import {
   queueAudio,
   removeQueuedItem,
   resumeChannel,
+  resumeWithFade,
   seekBy,
   seekTo,
   setChannelGap,
@@ -48,17 +49,21 @@ import {
   stopCurrentAudioInChannel
 } from '../src/queue';
 import type { AudioQueue } from '../src/queue';
+import { AudioErrorType, FadeType } from '../src/types';
 import type { QueueConfig } from '../src/types';
 import {
   DESKTOP_UA,
   FakeAudio,
+  IPHONE_UA,
   advance,
   audioAt,
   callArg,
+  dropPlays,
   flush,
   installFakeAudio,
   installObjectUrls,
   removeAudioContext,
+  restorePlays,
   setPageHidden,
   setUserAgent
 } from './helpers/fake-audio';
@@ -599,6 +604,7 @@ describe('pauses and plays started outside audioq', () => {
     await queueAudio(q, '/a.mp3');
     await flush();
     audioAt(0).pause(); // browser/OS pauses the element
+    await flush();
     expect(getCurrentAudioInfo(q, 0)?.isPaused).toBe(true);
     expect(isChannelPaused(q, 0)).toBe(true); // state follows the element (was inconsistent)
     await resumeChannel(q, 0);
@@ -645,6 +651,23 @@ describe('pauseWhenHidden', () => {
     setQueueConfig(queue, { pauseWhenHidden: false });
     setPageHidden(true);
     expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('switched off while the page is hidden, the channels it paused play again', async () => {
+    const queue = setup({ pauseWhenHidden: true });
+    await playing(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    await pauseChannel(queue, 1); // paused by the app: stays paused
+    setPageHidden(true);
+    expect(getAllChannelsPauseState(queue)).toEqual([true, true]);
+    setQueueConfig(queue, { pauseWhenHidden: false });
+    await flush();
+    expect(getAllChannelsPauseState(queue)).toEqual([false, true]);
+    expect(audioAt(0).paused).toBe(false);
+    setPageHidden(false);
+    await flush();
+    expect(getAllChannelsPauseState(queue)).toEqual([false, true]);
   });
 });
 
@@ -837,6 +860,63 @@ describe('play and pause in quick succession', () => {
       resumes: 1
     });
   });
+
+  /** Records the channel's pause and resume events in order. */
+  const pauseAndResumeEvents = (queue: AudioQueue): string[] => {
+    const events: string[] = [];
+    onAudioPause(queue, 0, () => events.push('pause'));
+    onAudioResume(queue, 0, () => events.push('resume'));
+    return events;
+  };
+
+  test('a pause followed at once by a resume reports one pause and one resume', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    const events = pauseAndResumeEvents(queue);
+    // Like a browser: the element's `pause` event arrives after the resume that followed it.
+    void pauseChannel(queue);
+    void resumeChannel(queue);
+    await flush();
+    expect(events).toEqual(['pause', 'resume']);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('a pause followed at once by resumeWithFade still fades in', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    void pauseChannel(queue);
+    void resumeWithFade(queue, undefined, 0, 1000);
+    await advance(300);
+    expect(audioAt(0).paused).toBe(false);
+    expect(audioAt(0).volume).toBeLessThan(0.9); // 300 ms into a 1000 ms fade-in
+  });
+
+  // Browsers fire `pause` a task after pause(), so it can also arrive after an awaited pause and
+  // the resume that follows it. The fake fires it sooner; the late one is fired by hand.
+  test('a pause event that arrives after an awaited pause and a resume is not an OS pause', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    const events = pauseAndResumeEvents(queue);
+    await pauseChannel(queue);
+    const resumed = resumeChannel(queue);
+    expect(audioAt(0).paused).toBe(false);
+    audioAt(0).fire('pause');
+    await flush();
+    await resumed;
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(events).toEqual(['pause', 'resume']);
+  });
+
+  test('a pause event that arrives after resumeWithFade does not cut the fade-in short', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    void resumeWithFade(queue, FadeType.Linear, 0, 2000);
+    audioAt(0).fire('pause');
+    await advance(300);
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(audioAt(0).volume).toBeLessThan(0.5);
+  });
 });
 
 describe('a pause from the browser or OS during a pause fade', () => {
@@ -984,6 +1064,15 @@ describe('history size', () => {
 });
 
 describe('a resume that does not start', () => {
+  /** A queue whose only item played and was paused, with a short `loadTimeoutMs`. */
+  const pausedQueue = async (config: Partial<QueueConfig> = {}): Promise<AudioQueue> => {
+    const queue = setup({ loadTimeoutMs: 1000, ...config });
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    await flush();
+    return queue;
+  };
+
   test('a refused play() puts the channel back to paused, and resuming works again', async () => {
     const debug = jest.fn();
     const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
@@ -1011,15 +1100,8 @@ describe('a resume that does not start', () => {
   });
 
   test('a play() that never settles puts the channel back to paused after loadTimeoutMs', async () => {
-    const queue = setup({ loadTimeoutMs: 1000 });
-    await queueAudio(queue, '/a.mp3');
-    await flush();
-    await pauseChannel(queue);
-    const element = audioAt(0);
-    element.play = function (this: FakeAudio): Promise<void> {
-      this.playCalls++;
-      return new Promise<void>(() => undefined); // the element stays paused
-    };
+    const queue = await pausedQueue();
+    dropPlays(audioAt(0));
     void resumeChannel(queue);
     await advance(990);
     expect(isChannelPaused(queue)).toBe(false);
@@ -1027,34 +1109,306 @@ describe('a resume that does not start', () => {
     expect(isChannelPaused(queue)).toBe(true);
   });
 
-  test('a resume that starts normally is left alone', async () => {
-    const queue = setup({ loadTimeoutMs: 1000 });
-    await queueAudio(queue, '/a.mp3');
+  test('a resume still waiting for data after loadTimeoutMs is paused, reported and kept', async () => {
+    const queue = await pausedQueue();
+    const paused = jest.fn();
+    const errors = jest.fn();
+    onAudioPause(queue, 0, paused);
+    onAudioError(queue, 0, errors);
+    const element = audioAt(0);
+    element.playBehavior = 'hang'; // like a browser waiting for data: not paused, play() pending
+    void resumeChannel(queue);
+    await advance(990);
+    expect({ channel: isChannelPaused(queue), element: element.paused }).toEqual({
+      channel: false,
+      element: false
+    });
+    await advance(20);
+    // The element is paused as well, so it cannot start later on a channel that reports paused.
+    expect({ channel: isChannelPaused(queue), element: element.paused }).toEqual({
+      channel: true,
+      element: true
+    });
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(errors).not.toHaveBeenCalled();
+    expect(getQueueLength(queue)).toBe(1);
+    element.playBehavior = 'resolve';
+    await resumeChannel(queue);
     await flush();
+    expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+  });
+
+  test('on iOS, a resume whose reload gets no data reports paused at the same position', async () => {
+    setUserAgent(IPHONE_UA, 5);
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await playing(queue, '/a.mp3');
+    audioAt(0).tick(4);
     await pauseChannel(queue);
+    audioAt(0).playBehavior = 'hang';
+    void resumeChannel(queue);
+    await advance(1100);
+    expect(audioAt(0).loadCalls).toBe(1); // the resume did reload the element
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(getCurrentAudioInfo(queue)).toEqual(
+      expect.objectContaining({ currentTime: 4000, isPaused: true, isPlaying: false })
+    );
+    audioAt(0).playBehavior = 'resolve';
+    await resumeChannel(queue);
+    await flush();
+    expect(audioAt(0).currentTime).toBe(4);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('a slow resume that starts before loadTimeoutMs is never paused again', async () => {
+    const queue = await pausedQueue();
+    const paused = jest.fn();
+    onAudioPause(queue, 0, paused);
+    audioAt(0).playBehavior = 'hang';
+    void resumeChannel(queue);
+    await advance(900);
+    audioAt(0).startPlaying();
+    await advance(5000);
+    expect(paused).not.toHaveBeenCalled();
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('a resume that starts normally is left alone', async () => {
+    const queue = await pausedQueue();
     await resumeChannel(queue);
     await advance(2000);
     expect(isChannelPaused(queue)).toBe(false);
     expect(audioAt(0).paused).toBe(false);
   });
+
+  test('a resumeWithFade that never starts reports the channel paused after loadTimeoutMs', async () => {
+    const queue = await pausedQueue();
+    dropPlays(audioAt(0));
+    void resumeWithFade(queue);
+    await advance(990);
+    expect(isChannelPaused(queue)).toBe(false);
+    await advance(20);
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(audioAt(0).paused).toBe(true);
+  });
+
+  test('a resumeWithFade whose play() is refused does not leave the volume stuck', async () => {
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    void pauseWithFade(queue, undefined, 0, 200);
+    await advance(300);
+    expect(isChannelPaused(queue)).toBe(true);
+    audioAt(0).playBehavior = 'abort';
+    void resumeWithFade(queue, undefined, 0, 200);
+    await advance(300);
+    expect(isChannelPaused(queue)).toBe(true);
+    audioAt(0).playBehavior = 'resolve';
+    await resumeChannel(queue);
+    await flush();
+    expect(audioAt(0).volume).toBe(1);
+  });
+
+  test('a resume refused for lack of a user gesture reports paused, and a resume restarts it', async () => {
+    const queue = await pausedQueue();
+    const paused = jest.fn();
+    const errors = jest.fn();
+    onAudioPause(queue, 0, paused);
+    onAudioError(queue, 0, errors);
+    const element = audioAt(0);
+    element.playBehavior = 'not-allowed';
+    await resumeChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(callArg(errors)).toMatchObject({ errorType: AudioErrorType.AutoplayBlocked });
+    await advance(5000); // well past loadTimeoutMs: nothing else is reported
+    expect(paused).toHaveBeenCalledTimes(1);
+    await resumeChannel(queue); // refused again: each refused resume is reported
+    await flush();
+    expect({ errors: errors.mock.calls.length, pauses: paused.mock.calls.length }).toEqual({
+      errors: 2,
+      pauses: 2
+    });
+    element.playBehavior = 'hang'; // and a later resume that never starts still times out
+    void resumeChannel(queue);
+    await advance(1100);
+    expect(paused).toHaveBeenCalledTimes(3);
+    element.playBehavior = 'resolve';
+    // Like the lock-screen play button: no tap on the page, so no gesture listener runs.
+    await resumeChannel(queue);
+    await flush();
+    expect(element.paused).toBe(false);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('a resume tries an item that is waiting for a user gesture again', async () => {
+    FakeAudio.defaultPlayBehavior = 'not-allowed';
+    const queue = setup();
+    await queueAudio(queue, '/a.mp3', 0);
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    expect(getAllChannelsPauseState(queue)).toEqual([false, false]); // waiting, not paused
+    FakeAudio.defaultPlayBehavior = 'resolve';
+    await resumeChannel(queue, 0);
+    await resumeWithFade(queue, undefined, 1);
+    await flush();
+    expect(getCurrentAudioInfo(queue, 0)?.isPlaying).toBe(true);
+    expect(getCurrentAudioInfo(queue, 1)?.isPlaying).toBe(true);
+  });
+
+  test('a pause ends the wait, and the next resume gets the full loadTimeoutMs', async () => {
+    const queue = await pausedQueue();
+    const paused = jest.fn();
+    onAudioPause(queue, 0, paused);
+    dropPlays(audioAt(0));
+    void resumeChannel(queue);
+    await advance(800);
+    await pauseChannel(queue);
+    expect(paused).toHaveBeenCalledTimes(1);
+    void resumeChannel(queue);
+    await advance(800); // 1600 ms after the first resume, 800 after the second
+    expect(isChannelPaused(queue)).toBe(false);
+    await advance(300);
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(paused).toHaveBeenCalledTimes(2);
+  });
+
+  test('a stalled resume and the resume after it report pause and resume once each', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await playing(queue, '/a.mp3');
+    const events: string[] = [];
+    onAudioPause(queue, 0, () => events.push('pause'));
+    onAudioResume(queue, 0, () => events.push('resume'));
+    await pauseChannel(queue);
+    dropPlays(audioAt(0));
+    void resumeChannel(queue);
+    await advance(1100);
+    restorePlays(audioAt(0));
+    await resumeChannel(queue);
+    await advance(2000);
+    expect(events).toEqual(['pause', 'resume', 'pause', 'resume']);
+  });
+
+  test('a resume that stalls while a pause fades out pauses once and resumes at full volume', async () => {
+    const queue = await pausedQueue();
+    const paused = jest.fn();
+    onAudioPause(queue, 0, paused);
+    dropPlays(audioAt(0));
+    void resumeChannel(queue);
+    await advance(900);
+    void pauseWithFade(queue, undefined, 0, 400);
+    await advance(1000);
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(isChannelPaused(queue)).toBe(true);
+    restorePlays(audioAt(0));
+    await resumeChannel(queue);
+    await flush();
+    expect(audioAt(0).volume).toBe(1);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('a late AbortError from an earlier play() does not pause a resume that works', async () => {
+    const queue = await pausedQueue();
+    const element = audioAt(0);
+    let rejectFirst: (error: Error) => void = () => undefined;
+    element.play = function (this: FakeAudio): Promise<void> {
+      this.playCalls++;
+      return new Promise<void>((_resolve, reject) => (rejectFirst = reject));
+    };
+    void resumeChannel(queue); // pending
+    await flush();
+    await pauseChannel(queue);
+    restorePlays(element);
+    void resumeChannel(queue); // works
+    const abort = new Error('Interrupted by pause()');
+    abort.name = 'AbortError';
+    rejectFirst(abort); // the first play() is rejected only now
+    await flush();
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(element.paused).toBe(false);
+  });
+
+  test('a resume during a gap waits for the gap and is not taken for a stalled one', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    setChannelGap(queue, 0, 3000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish(); // the gap starts
+    await flush();
+    await pauseChannel(queue);
+    const paused = jest.fn();
+    onAudioPause(queue, 0, paused);
+    await resumeChannel(queue);
+    await advance(2000);
+    expect(audioAt(1).playCalls).toBe(0);
+    expect(paused).not.toHaveBeenCalled();
+    await advance(1100);
+    expect(audioAt(1).playCalls).toBe(1);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('with pauseWhenHidden, hiding the page pauses a stalled resume once; showing it resumes', async () => {
+    const queue = await pausedQueue({ pauseWhenHidden: true });
+    const events: string[] = [];
+    onAudioPause(queue, 0, () => events.push('pause'));
+    onAudioResume(queue, 0, () => events.push('resume'));
+    dropPlays(audioAt(0));
+    void resumeChannel(queue);
+    await advance(500);
+    setPageHidden(true);
+    await advance(2000); // past loadTimeoutMs: no second pause
+    restorePlays(audioAt(0));
+    setPageHidden(false);
+    await flush();
+    expect(events).toEqual(['resume', 'pause', 'resume']);
+    expect(audioAt(0).paused).toBe(false);
+    setQueueConfig(queue, { pauseWhenHidden: false });
+  });
 });
 
 describe('a resume dropped while the page is hidden', () => {
+  /**
+   * A queue whose only item played and was paused; the page is then hidden and the element drops
+   * its play() calls. `restorePlays` makes the element play again.
+   */
+  const hiddenAndDropping = async (config: Partial<QueueConfig> = {}): Promise<AudioQueue> => {
+    const queue = setup(config);
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    await flush();
+    setPageHidden(true);
+    dropPlays(audioAt(0));
+    return queue;
+  };
+
+  /** Counts the visibilitychange listeners on document (added minus removed). */
+  const trackVisibilityListeners = (): (() => number) => {
+    const live: Set<unknown> = new Set();
+    const add = document.addEventListener.bind(document);
+    const remove = document.removeEventListener.bind(document);
+    jest
+      .spyOn(document, 'addEventListener')
+      .mockImplementation((type: string, handler: unknown, options?: unknown) => {
+        if (type === 'visibilitychange') live.add(handler);
+        add(type, handler as EventListener, options as AddEventListenerOptions);
+      });
+    jest
+      .spyOn(document, 'removeEventListener')
+      .mockImplementation((type: string, handler: unknown, options?: unknown) => {
+        if (type === 'visibilitychange') live.delete(handler);
+        remove(type, handler as EventListener, options as EventListenerOptions);
+      });
+    return () => live.size;
+  };
+
   test('is played again once the page is visible', async () => {
     const debug = jest.fn();
-    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
-    await queueAudio(queue, '/a.mp3');
-    await flush();
-    await pauseChannel(queue);
-    setPageHidden(true);
+    const queue = await hiddenAndDropping({
+      debug: true,
+      logger: { debug, error: jest.fn(), warn: jest.fn() }
+    });
     const element = audioAt(0);
-    element.play = function (this: FakeAudio): Promise<void> {
-      this.playCalls++;
-      return new Promise<void>(() => undefined); // dropped: the element stays paused
-    };
     void resumeChannel(queue);
     await flush();
-    delete (element as Partial<FakeAudio>).play; // the prototype's play() works again
+    restorePlays(element);
     setPageHidden(false);
     await flush();
     expect(element.playCalls).toBe(3); // the first play, the resume, the retry
@@ -1066,21 +1420,12 @@ describe('a resume dropped while the page is hidden', () => {
   });
 
   test('a retry that fails too still reports the channel paused after loadTimeoutMs', async () => {
-    const queue = setup({ loadTimeoutMs: 1000 });
-    await queueAudio(queue, '/a.mp3');
-    await flush();
-    await pauseChannel(queue);
-    setPageHidden(true);
-    const element = audioAt(0);
-    element.play = function (this: FakeAudio): Promise<void> {
-      this.playCalls++;
-      return new Promise<void>(() => undefined);
-    };
+    const queue = await hiddenAndDropping({ loadTimeoutMs: 1000 });
     void resumeChannel(queue);
     await advance(500);
     setPageHidden(false);
     await flush();
-    expect(element.playCalls).toBe(3); // the first play, the resume, the retry
+    expect(audioAt(0).playCalls).toBe(3); // the first play, the resume, the retry
     await advance(990);
     expect(isChannelPaused(queue)).toBe(false);
     await advance(20);
@@ -1088,15 +1433,317 @@ describe('a resume dropped while the page is hidden', () => {
   });
 
   test('a resume that played while hidden is not played again', async () => {
-    const queue = setup();
-    await queueAudio(queue, '/a.mp3');
-    await flush();
-    await pauseChannel(queue);
-    setPageHidden(true);
+    const queue = await hiddenAndDropping();
+    restorePlays(audioAt(0));
     await resumeChannel(queue);
     await flush();
     setPageHidden(false);
     await flush();
     expect(audioAt(0).playCalls).toBe(2);
+  });
+
+  test('is played again when the page stayed hidden longer than loadTimeoutMs', async () => {
+    const queue = await hiddenAndDropping({ loadTimeoutMs: 1000 });
+    const events: string[] = [];
+    onAudioPause(queue, 0, () => events.push('pause'));
+    onAudioResume(queue, 0, () => events.push('resume'));
+    const element = audioAt(0);
+    void resumeChannel(queue);
+    await advance(1100); // still hidden: the channel reports paused in the meantime
+    expect(isChannelPaused(queue)).toBe(true);
+    restorePlays(element);
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3); // the first play, the resume, the retry
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(events).toEqual(['resume', 'pause', 'resume']);
+  });
+
+  test('is played again when the dropped play() was rejected instead', async () => {
+    const queue = await hiddenAndDropping();
+    const element = audioAt(0);
+    restorePlays(element);
+    element.playBehavior = 'abort';
+    void resumeChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    element.playBehavior = 'resolve';
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('is played again when the browser paused the element in the meantime', async () => {
+    const queue = await hiddenAndDropping();
+    const element = audioAt(0);
+    restorePlays(element);
+    element.playBehavior = 'hang'; // not paused, play() pending
+    void resumeChannel(queue);
+    await flush();
+    element.externalPause(); // the OS takes it back
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    element.playBehavior = 'resolve';
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3);
+    expect(isChannelPaused(queue)).toBe(false);
+  });
+
+  test('is played again with loadTimeoutMs 0', async () => {
+    const queue = await hiddenAndDropping({ loadTimeoutMs: 0 });
+    const element = audioAt(0);
+    void resumeChannel(queue);
+    await flush();
+    restorePlays(element);
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3);
+    expect(element.paused).toBe(false);
+  });
+
+  test('a dropped resumeWithFade is played again once the page is visible', async () => {
+    const queue = await hiddenAndDropping();
+    const element = audioAt(0);
+    void resumeWithFade(queue);
+    await flush();
+    restorePlays(element);
+    setPageHidden(false);
+    await flush();
+    expect(element.playCalls).toBe(3);
+    expect(element.paused).toBe(false);
+  });
+
+  test('a retry refused for lack of a user gesture leaves the channel paused and resumable', async () => {
+    const queue = await hiddenAndDropping();
+    const element = audioAt(0);
+    void resumeChannel(queue);
+    await flush();
+    restorePlays(element);
+    element.playBehavior = 'not-allowed';
+    setPageHidden(false);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(true);
+    element.playBehavior = 'resolve';
+    await resumeChannel(queue);
+    await flush();
+    expect(element.paused).toBe(false);
+  });
+
+  describe('of an item that had not started yet', () => {
+    /** A queue whose only item was paused while loading; then as `hiddenAndDropping`. */
+    const hiddenBeforeStarting = async (): Promise<{
+      outcome: () => string;
+      queue: AudioQueue;
+    }> => {
+      const queue = setup({ loadTimeoutMs: 1000 });
+      let outcome = 'queued';
+      FakeAudio.defaultPlayBehavior = 'hang'; // still loading
+      const handle = await queueAudio(queue, '/a.mp3');
+      void handle.finished.then((result) => (outcome = result));
+      await flush();
+      await pauseChannel(queue);
+      FakeAudio.defaultPlayBehavior = 'resolve';
+      setPageHidden(true);
+      dropPlays(audioAt(0));
+      return { outcome: () => outcome, queue };
+    };
+
+    test('is played again once the page is visible, and is not discarded', async () => {
+      const { outcome, queue } = await hiddenBeforeStarting();
+      const element = audioAt(0);
+      void resumeChannel(queue);
+      await advance(500);
+      restorePlays(element);
+      const callsBefore = element.playCalls;
+      setPageHidden(false);
+      await advance(600); // 1100 ms after the resume
+      expect({ outcome: outcome(), retried: element.playCalls - callsBefore }).toEqual({
+        outcome: 'queued',
+        retried: 1
+      });
+      expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+    });
+
+    test('is kept, paused, while the page stays hidden longer than loadTimeoutMs', async () => {
+      const { outcome, queue } = await hiddenBeforeStarting();
+      const errors = jest.fn();
+      onAudioError(queue, 0, errors);
+      void resumeChannel(queue);
+      await advance(1100);
+      expect({ outcome: outcome(), paused: isChannelPaused(queue) }).toEqual({
+        outcome: 'queued',
+        paused: true
+      });
+      expect(errors).not.toHaveBeenCalled();
+      restorePlays(audioAt(0));
+      setPageHidden(false);
+      await flush();
+      expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+    });
+
+    test('still times out when the retry does not start either', async () => {
+      const { outcome, queue } = await hiddenBeforeStarting();
+      void resumeChannel(queue);
+      await advance(500);
+      setPageHidden(false); // the retry is dropped too
+      await advance(1100);
+      expect(outcome()).toBe('error');
+    });
+  });
+
+  test('showing the page during a repeat gap does not start the item early', async () => {
+    const debug = jest.fn();
+    const queue = setup({ debug: true, logger: { debug, error: jest.fn(), warn: jest.fn() } });
+    setRepeatMode(queue, 0, 'one');
+    setChannelGap(queue, 0, 5000);
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    setPageHidden(true);
+    await resumeChannel(queue); // works: the element plays
+    await flush();
+    const element = audioAt(0);
+    expect(element.paused).toBe(false);
+    element.finish(); // played to the end while hidden; the gap starts
+    await flush();
+    const callsBefore = element.playCalls;
+    setPageHidden(false); // 0 ms into the gap
+    await flush();
+    expect({
+      playCallsDuringGap: element.playCalls - callsBefore,
+      saidItDidNotResume: debug.mock.calls.some((call: unknown[]) =>
+        String(call[0]).includes('did not resume while hidden')
+      )
+    }).toEqual({ playCallsDuringGap: 0, saidItDidNotResume: false });
+  });
+
+  test('a resume made during a gap is not owed a retry: the next item waits out the gap', async () => {
+    const queue = setup();
+    setChannelGap(queue, 0, 3000);
+    await playing(queue, '/a.mp3', '/b.mp3');
+    audioAt(0).finish(); // the gap starts
+    await flush();
+    await pauseChannel(queue);
+    setPageHidden(true);
+    await resumeChannel(queue); // nothing is played yet, so nothing can be dropped
+    setPageHidden(false);
+    await advance(1000);
+    expect(audioAt(1).playCalls).toBe(0);
+    await advance(2100);
+    expect(audioAt(1).playCalls).toBe(1);
+  });
+
+  test('pause and resume cycles while hidden leave one listener and one retry', async () => {
+    const listeners = trackVisibilityListeners();
+    const queue = setup();
+    await playing(queue, '/a.mp3');
+    const before = listeners();
+    setPageHidden(true);
+    const element = audioAt(0);
+    for (let i = 0; i < 5; i++) {
+      await pauseChannel(queue);
+      await resumeChannel(queue);
+      await flush();
+    }
+    await pauseChannel(queue);
+    dropPlays(element);
+    void resumeChannel(queue); // the one that is dropped
+    await flush();
+    const listening = listeners() - before;
+    const callsBefore = element.playCalls;
+    setPageHidden(false);
+    await flush();
+    expect({ listening, retries: element.playCalls - callsBefore }).toEqual({
+      listening: 1,
+      retries: 1
+    });
+    expect(listeners() - before).toBe(0);
+  });
+
+  test.each(['stop', 'finish', 'destroy'] as const)(
+    'no listener is left once the item is gone (%s)',
+    async (end) => {
+      const listeners = trackVisibilityListeners();
+      const before = listeners();
+      const queue = await hiddenAndDropping();
+      void resumeChannel(queue);
+      await flush();
+      expect(listeners() - before).toBe(1);
+      if (end === 'stop') await stopCurrentAudioInChannel(queue);
+      else if (end === 'finish') audioAt(0).finish();
+      else await destroyAllChannels(queue);
+      await flush();
+      expect(listeners() - before).toBe(0);
+    }
+  );
+
+  test('a channel the app paused in the meantime is not started when the page shows', async () => {
+    const queue = await hiddenAndDropping();
+    void resumeChannel(queue);
+    await flush();
+    await pauseChannel(queue);
+    restorePlays(audioAt(0));
+    const calls = audioAt(0).playCalls;
+    setPageHidden(false);
+    await flush();
+    expect(audioAt(0).playCalls).toBe(calls);
+    expect(isChannelPaused(queue)).toBe(true);
+  });
+
+  test('a channel the app pauses once its resume timed out, or is fading out, is not started either', async () => {
+    const queue = await hiddenAndDropping({ loadTimeoutMs: 1000 });
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    await pauseChannel(queue, 1);
+    dropPlays(audioAt(1));
+    void resumeChannel(queue, 0);
+    void resumeChannel(queue, 1);
+    await advance(1100); // both report paused again
+    await pauseChannel(queue, 1); // the app agrees: channel 1 stays paused
+    void resumeChannel(queue, 0); // dropped again
+    await flush();
+    void pauseWithFade(queue, undefined, 0, 400);
+    restorePlays(audioAt(0));
+    restorePlays(audioAt(1));
+    const calls = [audioAt(0).playCalls, audioAt(1).playCalls];
+    setPageHidden(false); // channel 0 is 0 ms into its pause fade
+    await advance(500);
+    expect([audioAt(0).playCalls, audioAt(1).playCalls]).toEqual(calls);
+    expect(getAllChannelsPauseState(queue)).toEqual([true, true]);
+  });
+
+  test('destroying the queue leaves no timer that acts and no listener', async () => {
+    const listeners = trackVisibilityListeners();
+    const before = listeners();
+    const queue = await hiddenAndDropping({ loadTimeoutMs: 1000 });
+    const paused = jest.fn();
+    void resumeChannel(queue);
+    await flush();
+    await destroyAllChannels(queue);
+    onAudioPause(queue, 0, paused);
+    setPageHidden(false);
+    await advance(3000);
+    expect(paused).not.toHaveBeenCalled();
+    expect(listeners() - before).toBe(0);
+    expect(audioAt(0).playCalls).toBe(2);
+  });
+
+  test('two channels resumed together are retried independently', async () => {
+    const queue = setup({ loadTimeoutMs: 1000 });
+    await queueAudio(queue, '/a.mp3', 0);
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    await pauseChannel(queue, 0);
+    await pauseChannel(queue, 1);
+    setPageHidden(true);
+    dropPlays(audioAt(1));
+    void Promise.all([resumeChannel(queue, 0), resumeChannel(queue, 1)]);
+    await advance(500);
+    restorePlays(audioAt(1));
+    setPageHidden(false);
+    await flush();
+    expect([audioAt(0).playCalls, audioAt(1).playCalls]).toEqual([2, 3]);
+    expect(getAllChannelsPauseState(queue)).toEqual([false, false]);
   });
 });

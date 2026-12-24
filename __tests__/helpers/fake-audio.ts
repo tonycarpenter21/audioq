@@ -120,12 +120,13 @@ export class FakeAudio extends EventTarget {
     this.fire('emptied');
   }
 
+  /** Like a browser: `pause` fires a moment after pause() returns, in call order with `play`. */
   pause(): void {
     this.pauseCalls++;
     if (this.paused) return;
     this.runClock(false);
     this.paused = true;
-    this.fire('pause');
+    void Promise.resolve().then(() => this.fire('pause'));
   }
 
   play(): Promise<void> {
@@ -323,6 +324,22 @@ export const installObjectUrls = (): { create: jest.Mock; revoke: jest.Mock } =>
   const revoke = jest.fn();
   Object.assign(URL, { createObjectURL: create, revokeObjectURL: revoke });
   return { create, revoke };
+};
+
+/**
+ * Makes an element drop its play() calls the way iOS does while the page is in the background: the
+ * call is counted, its promise never settles, the element stays paused and no event fires.
+ */
+export const dropPlays = (element: FakeAudio): void => {
+  element.play = function (this: FakeAudio): Promise<void> {
+    this.playCalls++;
+    return new Promise<void>(() => undefined);
+  };
+};
+
+/** Undoes {@link dropPlays}: play() behaves as `playBehavior` says again. */
+export const restorePlays = (element: FakeAudio): void => {
+  delete (element as Partial<FakeAudio>).play;
 };
 
 /** Sets document.hidden and fires visibilitychange. */

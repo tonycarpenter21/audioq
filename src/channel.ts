@@ -65,6 +65,11 @@ export interface Item {
   readonly resolveFinished: (outcome: ItemOutcome) => void;
   /** Settles the `started` promise. */
   readonly resolveStarted: (started: boolean) => void;
+  /**
+   * Set while a resume made with the page hidden has not played yet: removes the listener that
+   * plays the item again once the page is visible.
+   */
+  retryListener: Disposer | undefined;
   /** Web Audio gain routing, when used. */
   route: GainRoute | undefined;
   /** Whether the item has left the queue and released its resources. */
@@ -117,6 +122,12 @@ export class Channel {
   gapTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whether the channel was paused because the page became hidden. */
   hiddenPause: boolean = false;
+  /**
+   * Whether the channel is paused by something other than the app: the browser or OS paused its
+   * element (a phone call, unplugged headphones), or a resume never started. Never set while the
+   * channel plays: un-pausing clears it.
+   */
+  interrupted: boolean = false;
   /** Finished items, oldest first. */
   readonly history: HistoryEntry[] = [];
   /** Fade used by the last `pauseWithFade`. */
@@ -134,6 +145,7 @@ export class Channel {
 
   set paused(value: boolean) {
     this.isPaused = value;
+    if (!value) this.interrupted = false;
     if (value) this.volumeTween?.hold();
     else this.volumeTween?.release();
   }
@@ -255,7 +267,8 @@ export class Channel {
    */
   describeItems(): QueueItem[] {
     return this.items.map((item, index) => ({
-      duration: item.element ? secondsToMs(item.element.duration) : 0,
+      // The remembered duration while an iOS resume reloads the element (see Item.reloading).
+      duration: item.reloading?.durationMs ?? secondsToMs(item.element?.duration ?? NaN),
       fileName: item.fileName,
       id: item.id,
       isCurrentlyPlaying:

@@ -13,7 +13,16 @@ import {
 import type { AudioQueue } from '../src/queue';
 import { getDefaultAudioQueue } from '../src/default-queue';
 import { connectMediaSession } from '../src/media-session';
-import { FakeAudio, audioAt, flush, installFakeAudio } from './helpers/fake-audio';
+import {
+  FakeAudio,
+  advance,
+  audioAt,
+  dropPlays,
+  flush,
+  installFakeAudio,
+  restorePlays,
+  setPageHidden
+} from './helpers/fake-audio';
 
 class FakeMediaMetadata {
   constructor(readonly init: MediaMetadataInit) {}
@@ -60,6 +69,7 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.useRealTimers();
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   delete (navigator as { mediaSession?: unknown }).mediaSession;
   delete (globalThis as { MediaMetadata?: unknown }).MediaMetadata;
 });
@@ -199,6 +209,31 @@ describe('connectMediaSession', () => {
     await flush();
     expect(getCurrentAudioInfo(queue, 1)?.fileName).toBe('music-b.mp3');
     expect(isChannelPaused(queue, 1)).toBe(true);
+  });
+
+  test('a channel whose lock-screen resume was dropped plays once the phone is unlocked', async () => {
+    const session = installSession();
+    setQueueConfig(queue, { loadTimeoutMs: 1000 });
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/a.mp3', 0);
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    setPageHidden(true); // the phone is locked
+    action(session, 'pause');
+    await flush();
+    dropPlays(audioAt(1)); // iOS drops the second channel's play()
+    action(session, 'play');
+    await advance(1100); // channel 0 plays on; the phone stays locked past loadTimeoutMs
+    expect([isChannelPaused(queue, 0), isChannelPaused(queue, 1)]).toEqual([false, true]);
+    restorePlays(audioAt(1));
+    setPageHidden(false); // unlocked
+    await flush();
+    expect(audioAt(1).paused).toBe(false);
+    action(session, 'pause');
+    await flush();
+    action(session, 'play');
+    await flush();
+    expect([isChannelPaused(queue, 0), isChannelPaused(queue, 1)]).toEqual([false, false]);
   });
 
   test('stop clears the connected channel and pauses the others until play', async () => {

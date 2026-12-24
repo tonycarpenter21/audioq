@@ -81,8 +81,10 @@ Fixes are based on measurements, not on device-tuned constants. Re-measure befor
   after pausing arrives at once. Nothing a page can do changes this.
 - A play() made as the page wakes can be dropped: of two channels resumed by one lock-screen press,
   only the connected one started (measured twice). audioq plays a dropped resume again once the
-  page is visible (`retryWhenVisible`), and reports it paused if it still has not started
-  (`watchResume`).
+  page is visible (`retryWhenVisible`), even when the channel was reported paused in the
+  meantime, and pauses a resume that has had no `playing` event after `loadTimeoutMs`
+  (`startLoadTimer`). Which form a dropped play() takes on a device (silent, rejected, or a
+  `pause` event) is not measured yet; all three are handled.
 - When the sound the widget follows ends while another plays, iOS sets the session's
   `playbackState` to "paused" by itself, and with no metadata shows the page title.
   connectMediaSession then shows the playing channel's item and sets the state again on every
