@@ -79,8 +79,11 @@ adapters).
 package.json change), so the user only needs to pull both repositories.
 The device-testing tools (`/diagnostics`, `?trace`, `?record`) exist only in builds made with
 `VITE_DEVICE_QA=true` (`npm run phone`, `npm run e2e`, and validate's e2e build); the public
-build that `npm run deploy` publishes leaves them out, and validate's "public build" check
-enforces that.
+build that `npm run deploy` publishes leaves them out. validate's "public build" check builds
+exactly what the deploy would publish (so a `VITE_DEVICE_QA=true` left in the shell or in
+`.env.local` fails it), the deploy refuses such a build, and the walkthrough also opens the public
+build the way GitHub Pages serves it. For the tools under `npm start`, set the variable in
+`.env.development.local`, which builds do not read.
 
 For iOS problems, ask the user to open `/audio-queue-demo/diagnostics` on the phone and tap each
 experiment's Run button. Every run saves a JSON report under `qa-reports/` in the demo folder on
@@ -95,7 +98,8 @@ Other recorders, each saving to `qa-reports/` the same way:
 - Any page with `?record` (e.g. `/playback-and-lock-screen?record`): a session recording for
   lock-screen and app-switching tests: audioq's debug log (including `media session: <action>`
   for lock-screen buttons and `the browser or OS paused/resumed playback (not audioq)`), page
-  lifecycle events, a position line per second, and the user's note.
+  lifecycle events, a position line per second, and the user's note. If sending fails (the
+  computer's server is not running), the panel offers "Download recording".
 
 Tell the user what to try on a phone; iOS behavior (autoplay, volume through Web Audio, lock
 screen) cannot be tested in Chromium. Open questions are listed under "Needs real-device
