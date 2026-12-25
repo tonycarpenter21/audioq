@@ -23,7 +23,9 @@ name(queue: AudioQueue, …args)`, queue first, with `const engine = engineOf(qu
 ## 2. Write it
 
 - JSDoc on every public symbol: description, `@param`, `@returns`, an `@example` for functions
-  (gate `jsdoc-public-api`).
+  (gate `jsdoc-public-api`). An `@example` goes in a `ts` fence and must compile (gate
+  `jsdoc-examples-compile`): in src/queue.ts against `audioq/queue` with a `queue` in scope,
+  elsewhere against `audioq`.
 - New public types go in src/types.ts (or the module) and are exported from src/index.ts.
   Optional fields are `?: T | undefined` (consumers may use `exactOptionalPropertyTypes`).
 - Object literals looked up with runtime strings must be a `Map` or typed `Record<string, T>`:

@@ -41,7 +41,7 @@
   },
   "AudioMetadata": {
     "kind": "interface",
-    "signature": "{ album?: string | undefined; artist?: string | undefined; artwork?: AudioArtwork[] | undefined; title?: string | undefined }"
+    "signature": "{ album?: string | undefined; artist?: string | undefined; artwork?: AudioArtwork[] | undefined; title?: string | undefined; [key: string]: unknown }"
   },
   "AudioPauseCallback": {
     "kind": "type",

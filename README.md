@@ -572,6 +572,11 @@ Browsers from 2020 onwards (ES2020 and `HTMLAudioElement`): Chrome and Edge 80+,
 Safari 13.1+ and their mobile versions. Node.js is supported for importing (SSR) but not for
 playback.
 
+The package ships ES modules and CommonJS as ES2020 code, with an `exports` map. webpack 5, Vite
+and esbuild need no setup. Tools that ignore `exports` (Jest 27, webpack 4, TypeScript's `node10`
+module resolution) still resolve `audioq/queue`, but webpack 4 cannot parse ES2020 syntax: there,
+pass `node_modules/audioq` through Babel (`babel-loader`) like your own code.
+
 ## Development
 
 Developing audioq needs Node 20.19+, 22.13+ or 24+ (the library itself runs in any browser).
@@ -586,9 +591,9 @@ npm run validate:all   # every validation gate, with a report
 `npm run validate:all` runs every validation gate: formatting, spelling, lint, strict type
 checks, tests with per-file coverage, a test file for every source file, a test reference for
 every exported function and method, documentation for the whole public API, zero runtime dependencies, no circular imports,
-size limits, a public API snapshot, README examples that compile, changelog order, the build, both
-module formats, SSR-safe import, bundle size, and the published file list. Run
-`npm run validate:all -- --list` to see them all.
+size limits, a public API snapshot, README and JSDoc examples that compile, changelog order, the
+build, both module formats, SSR-safe import, bundle size, the published file list, and consumers of
+the packed tarball that type-check. Run `npm run validate:all -- --list` to see them all.
 
 Each run writes `.validation-reports/<timestamp>/report.md` (failing gates first, with every
 problem), `report.json`, and a log per gate. The newest 5 runs are kept. Other useful options:

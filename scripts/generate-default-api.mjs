@@ -17,15 +17,18 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sourcePath = join(root, 'src/queue.ts');
 const targetPath = join(root, 'src/default-queue.ts');
 
-/** Turns a queue function's JSDoc into the default function's: no queue parameter or argument. */
-const withoutQueue = (doc, name) =>
+/**
+ * Turns a queue function's JSDoc into the default function's: no queue parameter, and no queue
+ * argument in any call of a queue function (`names`), so examples that call several still compile.
+ */
+const withoutQueue = (doc, names) =>
   doc
     .split('\n')
     .filter((line) => !/^\s*\* @param queue\b/.test(line))
     .join('\n')
     .replace(
-      new RegExp(`\\b${name}\\(queue(, |\\))`, 'g'),
-      (_, rest) => `${name}(${rest === ')' ? ')' : ''}`
+      new RegExp(`\\b(${names.join('|')})\\(queue(, |\\))`, 'g'),
+      (_, name, rest) => `${name}(${rest === ')' ? ')' : ''}`
     );
 
 /**
@@ -56,7 +59,7 @@ export const readQueueFunctions = (path = sourcePath) => {
       };
     });
     functions.push({
-      doc: jsDoc ? withoutQueue(text.slice(jsDoc.getStart(file), jsDoc.end).trim(), name) : '',
+      doc: jsDoc ? text.slice(jsDoc.getStart(file), jsDoc.end).trim() : '',
       name,
       parameters,
       returnType: node.type?.getText(file) ?? 'unknown',
@@ -65,7 +68,8 @@ export const readQueueFunctions = (path = sourcePath) => {
         : ''
     });
   });
-  return functions;
+  const names = functions.map(({ name }) => name);
+  return functions.map((entry) => ({ ...entry, doc: withoutQueue(entry.doc, names) }));
 };
 
 /** Type names exported by src/types.ts, so generated signatures can import what they use. */

@@ -721,7 +721,7 @@ export function getGlobalVolume(queue: AudioQueue): number {
  * @param muted - Whether to mute
  * @example
  * ```ts
- * muteButton.onclick = () => setMuted(queue, !isMuted());
+ * muteButton.onclick = () => setMuted(queue, !isMuted(queue));
  * ```
  */
 export function setMuted(queue: AudioQueue, muted: boolean): void {
@@ -1408,8 +1408,10 @@ export function offAudioError(
  * @returns A new AudioQueue
  * @example
  * ```typescript
+ * import { createAudioQueue, queueAudio } from 'audioq/queue';
+ *
  * const sfx = createAudioQueue({ defaultMaxQueueSize: 5, dropOldestWhenFull: true });
- * await sfx.queueAudio('/sfx/coin.mp3');
+ * await queueAudio(sfx, '/sfx/coin.mp3');
  * ```
  */
 export const createAudioQueue = (config: Partial<QueueConfig> = {}): AudioQueue =>

@@ -3,7 +3,7 @@
   "compilerOptions": {
     "noEmit": false,
     "module": "CommonJS",
-    "moduleResolution": "node10",
+    "rootDir": "./src",
     "outDir": "./dist/cjs",
     "declaration": false,
     "removeComments": true,

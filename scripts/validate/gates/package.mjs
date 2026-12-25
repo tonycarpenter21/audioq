@@ -16,6 +16,7 @@ import {
   listFiles,
   packageJson,
   pass,
+  read,
   readJson,
   runCommand
 } from '../lib.mjs';
@@ -39,16 +40,36 @@ const entryPoints = (pkg) =>
 
 /**
  * Node code that loads one built entry point (`index` or `queue`) as `cjs` and `esm`, and records
- * the globals the import added as `added`.
+ * the globals the import added as `added`: string and symbol keys alike (shared-state.ts keeps
+ * its values under symbols).
  */
 const importBoth = (file = 'index') => `
 import { createRequire } from 'node:module';
 const require = createRequire(${JSON.stringify(pathToFileURL(abs('package.json')).href)});
-const before = new Set(Object.getOwnPropertyNames(globalThis));
+const before = new Set(Reflect.ownKeys(globalThis));
 const cjs = require(${JSON.stringify(abs(`dist/cjs/${file}.js`))});
 const esm = await import(${JSON.stringify(pathToFileURL(abs(`dist/esm/${file}.js`)).href)});
-const added = Object.getOwnPropertyNames(globalThis).filter((key) => !before.has(key));
+const added = Reflect.ownKeys(globalThis).filter((key) => !before.has(key)).map(String);
 `;
+
+/**
+ * Node code that uses each piece of shared state (default queue, kept listeners, preload memory)
+ * after the global object stopped taking properties, as in a hardened realm. Any throw fails it.
+ */
+const SEALED_GLOBAL = `
+const esm = await import(${JSON.stringify(pathToFileURL(abs('dist/esm/index.js')).href)});
+const onQueue = await import(${JSON.stringify(pathToFileURL(abs('dist/esm/queue.js')).href)});
+Object.preventExtensions(globalThis);
+const queue = onQueue.createAudioQueue({ logger: null });
+onQueue.onAudioStart(queue, 0, () => undefined);
+onQueue.offAudioStart(queue, 0);
+esm.createChannelStore(0, queue).subscribe(() => undefined)();
+onQueue.destroyAllChannels(queue);
+console.log(JSON.stringify({
+  preloaded: esm.isAudioPreloaded('/a.mp3', queue),
+  sameDefaultQueue: esm.getDefaultAudioQueue() === esm.getDefaultAudioQueue(),
+  maxChannels: esm.getQueueConfig().maxChannels
+}));`;
 
 export const packageGates = [
   {
@@ -111,8 +132,8 @@ export const packageGates = [
       need(pkg.exports?.['./queue'] !== undefined, 'exports["./queue"] is missing');
       for (const [subpath, target] of entryPoints(pkg)) {
         const file = subpath === '.' ? 'index' : subpath.replace('./', '');
-        // Each condition has its own declarations: TypeScript reads a .d.ts as ESM or CommonJS by
-        // the nearest package.json, so ESM types must sit in dist/esm ("type": "module").
+        // Each condition has its own declaration file: TypeScript reads a .d.ts as ESM or CommonJS
+        // by the nearest package.json, so ESM types must sit in dist/esm ("type": "module").
         const expected = {
           import: { default: `./dist/esm/${file}.js`, types: `./dist/esm/${file}.d.ts` },
           require: { default: `./dist/cjs/${file}.js`, types: `./dist/types/${file}.d.ts` }
@@ -155,7 +176,8 @@ export const packageGates = [
   {
     category: 'package',
     description:
-      'Every dev dependency runs on the oldest version of each Node line supported for ' +
+      'Every installed package (the dev dependencies and everything they bring in, read from ' +
+      'package-lock.json) runs on the oldest version of each Node line supported for ' +
       'development (devEngines.runtime in package.json, which CI tests), so the tooling works ' +
       'wherever CI and contributors run it.',
     id: 'dev-tool-engines',
@@ -166,22 +188,28 @@ export const packageGates = [
       const oldest = supported.set.map((comparators) =>
         semver.minVersion(comparators.map((comparator) => comparator.value).join(' '))
       );
+      const direct = new Set(Object.keys(pkg.devDependencies ?? {}));
+      const installed = exists('package-lock.json') ? readJson('package-lock.json').packages : {};
       const problems = [];
-      for (const name of Object.keys(pkg.devDependencies ?? {})) {
-        const manifest = `node_modules/${name}/package.json`;
-        if (!exists(manifest)) continue;
-        const required = readJson(manifest).engines?.node;
-        if (typeof required !== 'string') continue;
+      let checked = 0;
+      for (const [path, entry] of Object.entries(installed ?? {})) {
+        const required = entry.engines?.node;
+        if (path === '' || typeof required !== 'string') continue;
+        checked++;
         const tooOld = oldest.filter((version) => !semver.satisfies(version, required));
-        if (tooOld.length > 0) {
-          problems.push(
-            `${name} needs Node ${required}, but development supports ${tooOld.join(', ')}`
-          );
-        }
+        if (tooOld.length === 0) continue;
+        const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+        const origin = direct.has(name) ? '' : ' (brought in by another package: npm explain)';
+        problems.push(
+          `${name}@${entry.version}${origin} needs Node ${required}, but development supports ` +
+            tooOld.join(', ')
+        );
       }
       return problems.length === 0
-        ? pass(`Every dev dependency runs on Node ${oldest.join(', ')}`)
-        : fail('Dev dependencies that need a newer Node than development supports', problems);
+        ? pass(
+            `All ${checked} installed packages that name a Node range run on ${oldest.join(', ')}`
+          )
+        : fail('Installed packages that need a newer Node than development supports', problems);
     },
     title: 'Dev tools run on supported Node versions'
   },
@@ -219,7 +247,8 @@ export const packageGates = [
     dependsOn: ['build'],
     description:
       'Every path in main/module/types/exports exists, both module formats load in plain Node, ' +
-      'export the same names, and the type declarations cover them.',
+      'export the same names, and the type declarations cover them. Each built folder declares ' +
+      'its module type and sideEffects: false, and the ESM declarations re-export the CommonJS ones.',
     id: 'package-exports',
     run: async () => {
       const pkg = packageJson();
@@ -241,8 +270,19 @@ export const packageGates = [
         ['cjs', 'commonjs']
       ]) {
         const marker = `dist/${folder}/package.json`;
-        if (!exists(marker) || readJson(marker).type !== type) {
-          problems.push(`${marker} must declare "type": "${type}"`);
+        const nested = exists(marker) ? readJson(marker) : {};
+        if (nested.type !== type) problems.push(`${marker} must declare "type": "${type}"`);
+        // esbuild reads the flag from the package.json nearest to the file, which is this one.
+        if (nested.sideEffects !== false)
+          problems.push(`${marker} must repeat "sideEffects": false`);
+      }
+      // One set of declarations: a second copy would make the same type two unrelated types.
+      for (const [subpath] of entryPoints(pkg)) {
+        const file = subpath === '.' ? 'index' : subpath.replace('./', '');
+        const wrapper = `dist/esm/${file}.d.ts`;
+        const expected = `export * from '../types/${file}.js';`;
+        if (exists(wrapper) && read(wrapper).trim() !== expected) {
+          problems.push(`${wrapper} must be exactly: ${expected}`);
         }
       }
       let count = 0;
@@ -302,8 +342,9 @@ export const packageGates = [
     category: 'package',
     dependsOn: ['build'],
     description:
-      'Importing the built package in Node (no DOM) succeeds, adds no globals, and the API is usable ' +
-      'until audio is actually queued (SSR / Next.js safety).',
+      'Importing the built package in Node (no DOM) succeeds, adds no globals (string or symbol ' +
+      'keys), and the API is usable until audio is actually queued (SSR / Next.js safety). It ' +
+      'also works when the global object cannot take properties (hardened realms).',
     id: 'ssr-import',
     run: async () => {
       const { error, value } = await runInNode(`${importBoth()}
@@ -320,6 +361,15 @@ export const packageGates = [
       if (error) return fail('Importing the package without a DOM failed', lastLines(error, 20));
       const problems = [];
       if (value.added.length) problems.push(`Import added globals: ${value.added.join(', ')}`);
+      const sealed = await runInNode(SEALED_GLOBAL);
+      if (sealed.error) {
+        const reason = sealed.error.split('\n').find((line) => /Error:/.test(line));
+        problems.push(
+          `With a global object that cannot take properties: ${reason ?? lastLines(sealed.error, 6).join(' ')}`
+        );
+      } else if (!sealed.value.sameDefaultQueue || sealed.value.maxChannels !== 64) {
+        problems.push('With a global object that cannot take properties: no stable default queue');
+      }
       if (value.config !== 64) problems.push('getQueueConfig() did not work without a DOM');
       if (!/browser environment/.test(value.queueError)) {
         problems.push(`queueAudio without a DOM should explain itself, got: "${value.queueError}"`);

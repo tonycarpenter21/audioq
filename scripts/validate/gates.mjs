@@ -2,6 +2,7 @@
  * The ordered list of validation gates. Fast static checks run first, then tools, then the
  * build and the gates that inspect its output.
  */
+import { consumerGates } from './gates/consumer.mjs';
 import { docGates } from './gates/docs.mjs';
 import { mangleGates } from './gates/mangle.mjs';
 import { packageGates } from './gates/package.mjs';
@@ -16,6 +17,7 @@ const byId = new Map(
     ...testGates,
     ...sourceGates,
     ...packageGates,
+    ...consumerGates,
     ...mangleGates,
     ...docGates,
     ...repoGates
@@ -52,6 +54,7 @@ const ORDER = [
   // docs that need the compiler
   'readme-api-coverage',
   'readme-examples-compile',
+  'jsdoc-examples-compile',
   // standard tools
   'format',
   'spelling',
@@ -68,7 +71,8 @@ const ORDER = [
   'package-exports',
   'ssr-import',
   'bundle-size',
-  'package-contents'
+  'package-contents',
+  'consumer-types'
 ];
 
 const missing = [...byId.keys()].filter((id) => !ORDER.includes(id));

@@ -34,16 +34,20 @@ export const validationConfig = {
       /^dist\/(esm|cjs)\/[a-z0-9-]+\.js$/,
       /^dist\/(esm|cjs)\/package\.json$/,
       /^dist\/types\/[a-z0-9-]+\.d\.ts$/,
-      /^dist\/esm\/[a-z0-9-]+\.d\.ts$/,
+      // One per entry point; each re-exports dist/types (see scripts/build.mjs).
+      /^dist\/esm\/(index|queue)\.d\.ts$/,
       /^queue\/package\.json$/
     ],
-    // ESM and CommonJS each carry their own declarations (see scripts/build.mjs).
     maxUnpackedBytes: 500 * 1024,
     required: [
       'dist/esm/index.js',
       'dist/cjs/index.js',
       'dist/types/index.d.ts',
+      'dist/types/queue.d.ts',
       'dist/esm/index.d.ts',
+      'dist/esm/queue.d.ts',
+      'dist/esm/package.json',
+      'dist/cjs/package.json',
       'queue/package.json',
       'README.md',
       'LICENSE'

@@ -21,7 +21,7 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 /**
  * The declaration file of every entry point in package.json's exports map, as built in dist/types
- * (its `require` types), e.g. ./dist/types/index.d.ts. dist/esm gets copies after mangling.
+ * (its `require` types), e.g. ./dist/types/index.d.ts. The ones in dist/esm re-export these.
  */
 export const publicTypeEntries = () =>
   Object.values(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).exports)

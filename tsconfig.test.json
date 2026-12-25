@@ -3,7 +3,6 @@
   "compilerOptions": {
     "noEmit": true,
     "module": "CommonJS",
-    "moduleResolution": "node10",
     "esModuleInterop": true,
     "types": ["jest", "node"],
     "noUnusedLocals": false,

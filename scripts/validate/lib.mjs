@@ -61,7 +61,8 @@ const binEntries = {
 };
 
 /**
- * Runs a command and captures its output. Never throws. `options.timeoutMs` kills it when slow.
+ * Runs a command and captures its output. Never throws. `options.timeoutMs` kills it when slow;
+ * `options.cwd` runs it somewhere other than the repository root.
  * @returns {Promise<{ code: number, output: string, timedOut?: boolean }>}
  */
 export const runCommand = (command, args, options = {}) =>
@@ -69,7 +70,7 @@ export const runCommand = (command, args, options = {}) =>
     const entry = binEntries[command];
     const [file, fileArgs] = entry ? [process.execPath, [abs(entry), ...args]] : [command, args];
     const child = spawn(file, fileArgs, {
-      cwd: root,
+      cwd: options.cwd ?? root,
       env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...options.env },
       shell: false
     });

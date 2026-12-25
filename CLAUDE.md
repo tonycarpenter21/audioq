@@ -40,8 +40,9 @@ npm run knip           # unused files, exports and dependencies
   `VERSION` must equal package.json's (gate `package-metadata`).
 - Listeners that optional modules register are wrapped in `keepAcrossReset`
   (`src/kept-listeners.ts`): resets remove the app's listeners, not these.
-- Declarations are built into dist/types (CommonJS) and copied into dist/esm (ESM); `queue/` holds
-  a package.json stub for tools that ignore `exports`.
+- Declarations are built into dist/types (CommonJS); dist/esm holds one declaration file per
+  entry point that re-exports them, so both conditions name the same types. `queue/` holds a
+  package.json stub for tools that ignore `exports`.
 
 ## Conventions
 

@@ -1,8 +1,9 @@
 /**
- * Documentation gates: changelog, README coverage, README examples compile, links, license.
+ * Documentation gates: changelog, README coverage, README and JSDoc examples compile, links,
+ * license.
  */
-import { readPublicApi, runtimeApiNames } from '../api.mjs';
-import { abs, exists, fail, packageJson, pass, read, ts } from '../lib.mjs';
+import { ENTRY_POINTS, readPublicApi, runtimeApiNames } from '../api.mjs';
+import { abs, exists, fail, packageJson, pass, read, sourceFiles, ts } from '../lib.mjs';
 
 const ENTRY = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\](?: - (\S+))?/;
 
@@ -35,37 +36,86 @@ const codeBlocks = (markdown) => {
   return blocks;
 };
 
-/** Typechecks a Markdown file's ts code blocks against src/index.ts, imported as 'audioq'. */
-const typecheckExamples = (documentPath) => {
-  const api = readPublicApi();
-  const names = Object.keys(api);
+/** Page elements an example may use without declaring them. */
+const AMBIENT = [
+  'declare const button: HTMLButtonElement;',
+  'declare const muteButton: HTMLButtonElement;'
+];
+
+/**
+ * Extracts the fenced blocks of `@example` tags in a source file's JSDoc, with their starting
+ * line. An example outside a ts fence is reported, since nothing would check it; tsx examples are
+ * not compiled (React's types are not a dependency here).
+ */
+const jsDocExamples = (path) => {
+  const lines = read(path)
+    .split('\n')
+    .map((line) => line.replace(/^\s*\* ?/, ''));
+  const blocks = [];
+  const problems = [];
+  lines.forEach((line, index) => {
+    if (!/^@example\b/.test(line)) return;
+    const open = /^```(\w*)/.exec(lines[index + 1] ?? '');
+    if (open?.[1] === 'tsx') return;
+    if (!open || !['ts', 'typescript'].includes(open[1])) {
+      problems.push(
+        `${path}:${index + 1} put the @example in a \`\`\`ts fence so it is type-checked`
+      );
+      return;
+    }
+    const start = index + 2;
+    let end = start;
+    while (end < lines.length && !lines[end].startsWith('```')) end++;
+    blocks.push({ code: lines.slice(start, end), line: start + 1 });
+  });
+  return { blocks, problems };
+};
+
+/**
+ * Typechecks example blocks, in one program, against the source of the package's entry points
+ * ('audioq' = src/index.ts, 'audioq/queue' = src/queue.ts). Problems carry the line of the
+ * document the block came from.
+ * @param examples `{ documentPath, block, specifier?, ambient? }` each: the file the block was
+ *   taken from, the block (from codeBlocks or jsDocExamples), the entry point whose names an
+ *   example without imports may use (default 'audioq'), and extra declarations it may use
+ */
+const typecheckBlocks = (examples) => {
+  const namesOf = new Map(
+    Object.entries(ENTRY_POINTS).map(([specifier, source]) => [
+      specifier,
+      Object.keys(readPublicApi(source))
+    ])
+  );
   const files = new Map();
-  codeBlocks(read(documentPath)).forEach((block, index) => {
+  examples.forEach(({ ambient = [], block, documentPath, specifier = 'audioq' }, index) => {
     const imports = block.code.filter((line) => /^import\s/.test(line));
     const body = block.code.filter((line) => !/^import\s/.test(line));
     // An example that writes its imports is copied whole, so it must compile with exactly those;
-    // a short snippet without imports gets every name from 'audioq'.
+    // a short snippet without imports gets every name from the entry point.
     const header = [
-      ...(imports.length > 0 ? imports : [`import { ${names.join(', ')} } from 'audioq';`]),
-      'declare const button: HTMLButtonElement;',
+      ...(imports.length > 0
+        ? imports
+        : [`import { ${namesOf.get(specifier).join(', ')} } from '${specifier}';`]),
+      ...AMBIENT,
+      ...ambient,
       'export async function example(): Promise<void> {'
     ];
     const fileName = abs(`.validation-examples/${documentPath}-example-${index}.ts`);
     files.set(fileName, {
       block,
+      documentPath,
       headerLines: header.length,
       text: [...header, ...body, '}'].join('\n')
     });
   });
   if (files.size === 0) return { count: 0, problems: [] };
   const options = {
-    baseUrl: abs('.'),
     lib: ['lib.es2020.d.ts', 'lib.dom.d.ts'],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     noEmit: true,
     noUnusedLocals: false,
-    paths: { audioq: ['src/index.ts'], 'audioq/queue': ['src/queue.ts'] },
+    paths: { audioq: [abs('src/index.ts')], 'audioq/queue': [abs('src/queue.ts')] },
     skipLibCheck: true,
     strict: true,
     target: ts.ScriptTarget.ES2020,
@@ -81,7 +131,7 @@ const typecheckExamples = (documentPath) => {
   host.fileExists = (fileName) => files.has(fileName) || fileExists(fileName);
   const program = ts.createProgram([...files.keys()], options, host);
   const problems = [];
-  for (const [fileName, { block, headerLines }] of files) {
+  for (const [fileName, { block, documentPath, headerLines }] of files) {
     const diagnostics = ts.getPreEmitDiagnostics(program, program.getSourceFile(fileName));
     for (const diagnostic of diagnostics) {
       const { line } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
@@ -170,12 +220,12 @@ export const docGates = [
     id: 'readme-examples-compile',
     run: async () => {
       const documents = ['README.md', 'MIGRATION.md'].filter(exists);
-      let count = 0;
-      const problems = [];
+      const { count, problems } = typecheckBlocks(
+        documents.flatMap((documentPath) =>
+          codeBlocks(read(documentPath)).map((block) => ({ block, documentPath }))
+        )
+      );
       for (const doc of documents) {
-        const result = typecheckExamples(doc);
-        count += result.count;
-        problems.push(...result.problems);
         read(doc)
           .split('\n')
           .forEach((line, index) => {
@@ -189,6 +239,34 @@ export const docGates = [
         : fail(`${problems.length} example error(s)`, problems);
     },
     title: 'README examples compile'
+  },
+  {
+    category: 'docs',
+    description:
+      'Every @example in the JSDoc of src compiles against the real API: editors show these from ' +
+      "the published declarations. Examples in src/queue.ts use 'audioq/queue' and a declared " +
+      "`queue`; the others use 'audioq'.",
+    id: 'jsdoc-examples-compile',
+    run: async () => {
+      const problems = [];
+      const examples = sourceFiles().flatMap((documentPath) => {
+        const found = jsDocExamples(documentPath);
+        problems.push(...found.problems);
+        const onQueue = documentPath === ENTRY_POINTS['audioq/queue'];
+        return found.blocks.map((block) => ({
+          ambient: onQueue ? ["declare const queue: import('audioq/queue').AudioQueue;"] : [],
+          block,
+          documentPath,
+          specifier: onQueue ? 'audioq/queue' : 'audioq'
+        }));
+      });
+      const { count, problems: errors } = typecheckBlocks(examples);
+      problems.push(...errors);
+      return problems.length === 0
+        ? pass(`${count} JSDoc examples compile`)
+        : fail(`${problems.length} JSDoc example error(s)`, problems);
+    },
+    title: 'JSDoc examples compile'
   },
   {
     category: 'docs',

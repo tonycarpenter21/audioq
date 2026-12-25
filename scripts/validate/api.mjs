@@ -19,6 +19,15 @@ const compilerOptions = {
   types: []
 };
 
+/** A type's index signatures, e.g. `[key: string]: unknown`: they are not among its properties. */
+const indexSignatures = (checker, type, flags) =>
+  checker.getIndexInfosOfType(type).map((info) => {
+    const parameter = info.declaration?.parameters[0]?.name.getText() ?? 'key';
+    const readonly = info.isReadonly ? 'readonly ' : '';
+    const key = checker.typeToString(info.keyType, undefined, flags);
+    return `${readonly}[${parameter}: ${key}]: ${checker.typeToString(info.type, undefined, flags)}`;
+  });
+
 const describeSymbol = (checker, symbol) => {
   const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
   const declaration = target.declarations?.[0];
@@ -38,6 +47,7 @@ const describeSymbol = (checker, symbol) => {
         return `${property.name}${optional}: ${checker.typeToString(propertyType, undefined, flags)}`;
       })
       .sort();
+    members.push(...indexSignatures(checker, type, flags));
     return { kind: 'interface', signature: `{ ${members.join('; ')} }` };
   }
   if (ts.isEnumDeclaration(declaration)) {
@@ -63,6 +73,7 @@ const describeSymbol = (checker, symbol) => {
         return `${property.name}: ${checker.typeToString(type, undefined, flags)}`;
       })
       .sort();
+    members.push(...indexSignatures(checker, instance, flags));
     return { kind: 'class', signature: `{ ${members.join('; ')} }` };
   }
   const type = checker.getTypeOfSymbolAtLocation(target, declaration);
