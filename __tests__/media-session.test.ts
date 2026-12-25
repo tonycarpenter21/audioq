@@ -163,6 +163,7 @@ describe('connectMediaSession', () => {
     await queueAudio(queue, '/a.mp3', 0, { metadata: { title: 'A' } });
     await flush();
     expect(session.metadata?.init.title).toBe('A');
+    expect(session.playbackState).toBe('playing'); // it has an item and is not paused
   });
 
   test('shows an item when it starts, before it reports any progress', async () => {
