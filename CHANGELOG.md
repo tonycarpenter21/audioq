@@ -16,47 +16,64 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   effects and is safe during server-side rendering.
 - **Item handles**: `queueAudio` resolves to `{ id, src, channelNumber, started, finished }`.
   `started` resolves `true`/`false`; `finished` resolves `'ended' | 'stopped' | 'error' |
-  'removed'`. Both always settle.
+  'removed' | 'skipped'`. Both always settle.
 - **Unsubscribe functions**: every `on*` function returns a function that removes just that
   listener. Every `off*` function accepts an optional callback to remove only that one.
 - **Autoplay unlock**: when the browser blocks playback until the user interacts, the item stays
   queued, one `AutoplayBlocked` error is reported, and playback starts on the next pointer or key
-  press. `unlockAudio()` does the same from your own handler.
+  press. `unlockAudio()` does the same from your own handler. A resume the browser refuses for the
+  same reason reports `AutoplayBlocked` and leaves the channel paused; `resumeChannel` (and the
+  lock-screen play button) also tries an item that is still waiting for a gesture. The error
+  reports how many items wait behind the blocked one.
 - **Load timeout** (`loadTimeoutMs`, default 15s): an item that never starts is skipped with a
-  `Timeout` error instead of stalling the channel forever. A resume that iOS drops while the page
-  is hidden is played again once the page is visible; one that still never starts reports the
-  channel paused again, so it can be resumed. The debug log says why.
+  `Timeout` error instead of stalling the channel forever. A resume, with or without a fade,
+  that has not started playing by then is paused again and its channel reports paused, so it can
+  be resumed. A resume made while the page is hidden (iOS can drop one) is played again once the
+  page is visible, unless it played or the app paused the channel in the meantime; this does not
+  depend on `loadTimeoutMs`. The debug log says why.
 - **Prefetching** (`prefetchCount`, default 1): only the playing item and the next one are loaded;
   later items are not downloaded until they are close to playing.
 - `AudioCompleteInfo.reason` (`'ended' | 'stopped' | 'error'`), `QueueItem.id`,
   `AudioErrorType.AutoplayBlocked`, `crossOrigin` item option, `logger` and `maxChannels` config.
-- Dual ESM + CommonJS build with an `exports` map and `sideEffects: false` (tree-shakable), and
-  declarations for each (correct types under TypeScript's `node16`/`nodenext` too). `audioq/queue`
-  also resolves in tools that ignore `exports` (Jest 27, webpack 4). When an app loads both
-  builds, they share one default queue. About 14 KB minified and gzipped with every feature (9 KB
-  for `queueAudio` alone), down from about 30 KB gzipped in 2.x.
+- Dual ESM + CommonJS build with an `exports` map and `sideEffects: false` (tree-shakable, also
+  where esbuild reads the flag), and one set of declarations for both (correct types under
+  TypeScript's `node16`/`nodenext`; a queue typed through `import` is accepted by code typed
+  through `require`). `audioq/queue` also resolves in tools that ignore `exports` (Jest 27,
+  webpack 4, TypeScript's `node10` resolution); webpack 4 cannot parse the ES2020 code, so there
+  the package has to go through Babel. When an app loads both builds, they share one default
+  queue; where the global object cannot take properties (hardened realms), each build keeps its
+  own state. About 15 KB minified and gzipped with every feature (9 KB for `queueAudio` alone),
+  down from about 30 KB gzipped in 2.x.
 - **Blob and File sources**: `queueAudio(blob)` for fetched or generated audio (text-to-speech);
   object URLs are created and revoked for you.
 - **Item metadata** (`metadata` option): title, artist, artwork and any fields of your own,
   returned with every event, snapshot, `getCurrentAudioInfo` and history entry.
-- **`interrupt`** (stop and clear the channel, then play now) and **`dedupeMs`** (ignore repeats of
-  the same sound within a window, for notification bursts) options.
+- **`interrupt`** (stop and clear the channel, then play now, before anything a complete listener
+  queues) and **`dedupeMs`** (ignore repeats of the same sound within a window, for notification
+  bursts) options.
 - **Playback controls**: `seekTo`, `seekBy`, `setPlaybackRate`/`getPlaybackRate` (0.25-4, pitch
   preserved; item rate × channel rate), `startAt` option, `setRepeatMode` (`'off' | 'one' |
   'all'`), `shuffleQueue`, `setChannelGap` (silence between items), `getHistory`/`clearHistory`
-  (`historySize` config; lowering it trims the history).
-- **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable). Play
-  and pause act on every channel (play resumes only what pause paused); stop clears the connected
-  channel and pauses the rest; seek, next and previous act on the connected channel. While the
-  connected channel is empty, the item of a channel that still plays is shown. Keeps working
-  through `destroyAllChannels()`.
+  (`historySize` config; lowering it trims the history). With repeat `'all'`, a skipped item stays
+  in the rotation and a failed one leaves it.
+- **`connectMediaSession`**: lock-screen and media-notification controls (tree-shakable). Pause
+  pauses every channel; play resumes the channels the controls paused and the channels the
+  browser or operating system paused (or whose resume never started), never one your app
+  paused; stop clears the connected channel and pauses the rest; seek, next and previous act on
+  the connected channel. While the connected channel is empty or paused, the item of a channel
+  that plays is shown. One connection per page is live: connecting again replaces the earlier
+  one. Keeps working through `destroyAllChannels()`.
 - **Audio sprites and segments**: `endAt` option (with `startAt`; segments can loop) and
   `defineSprite(src, { name: [startMs, endMs] })` (tree-shakable). If a `startAt` seek is
   ignored (a server without HTTP Range support), it is retried when playback starts and a warning
-  says why.
+  says why. `seekTo` and `seekBy` stay inside a segment (the lock-screen previous button restarts
+  it at its own start) and `progress` runs from 0 to 1 across it; `currentTime` and `duration`
+  remain positions in the file. `startAt` alone is only a starting point.
 - **Cues**: `cues` option and `onAudioCue`/`offAudioCue` for captions, lyrics and lip-sync; ranged
-  cues report enter and exit, point cues fire once; timed precisely and follow seeks.
-  `parseWebVtt` turns a .vtt caption file into cues (tree-shakable).
+  cues report enter and exit, point cues fire once; timed precisely and follow seeks (cues before
+  `startAt` do not fire at the start; seeking back onto a point cue fires it). `parseWebVtt` turns
+  a .vtt caption file into cues (tree-shakable); it reads what browsers read and keeps cue text as
+  written.
 - **Crossfade**: `setCrossfade(channel, ms)` overlaps consecutive items. On iOS, fading needs
   Web Audio: with `webAudio` `'auto'` or `'off'` the next item starts when the current one ends
   (the debug log says so); `setChannelWebAudio(channel, 'force')` crossfades there too.
@@ -68,18 +85,26 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   unmuting restores the mix.
 - **Preloading**: `preloadAudio`, `isAudioPreloaded` and `releasePreloadedAudio` keep files in
   memory for instant, offline-capable playback; queued items use them automatically. Files
-  served with a generic Content-Type get their audio type from the extension (for Safari).
+  served with a generic Content-Type get their audio type from the extension (for Safari). A
+  result is `ok` only when the file is in memory.
 - **`createChannelStore`**: a channel's state as a store for React (`useSyncExternalStore`),
-  Svelte, Vue and Solid (tree-shakable). Follows volume, muting and speed changes while paused,
-  and keeps working through `destroyAllChannels()`.
+  Svelte, Vue and Solid (tree-shakable). Follows volume, muting, speed and ducking changes while
+  paused, and keeps working through `destroyAllChannels()`.
 - **OS pause/play detection**: when a phone call, unplugged headphones, the lock screen or Control
-  Center pauses or plays audio, the channel state follows and pause/resume events fire.
+  Center pauses or plays audio, the channel state follows and pause/resume events fire. A pause
+  followed at once by a resume reports one pause and one resume, and `resumeWithFade` keeps its
+  fade-in. Skipping or interrupting on a paused channel fires `resume` for the item that plays.
 - **`pauseWhenHidden`** config (a channel the app or the lock screen paused stays paused when
-  the page shows again), `isLoading` and `playbackRate` in `AudioInfo`, `id` and
-  `metadata` in every payload, `playedMs` in completion payloads.
+  the page shows again; switching it off resumes the channels it paused), `isLoading` and
+  `playbackRate` in `AudioInfo`, `id` and `metadata` in every payload.
+- **Played time**: `playedMs` in the complete event and in history is the audio that was heard,
+  in milliseconds of the file: `startAt` and seeks are not counted, every pass of a loop is, and
+  each repeat reports its own.
+- `destroyChannel` and `destroyAllChannels` also stop and release what a listener queues while
+  they run (a playlist that queues the next track on complete).
 - `npm run validate:all`: validation gates (formatting, spelling, lint, types, tests, build,
-  bundle size, API) with reports in `.validation-reports/`, run by CI on every push and pull
-  request (Node 20, 22 and 24).
+  bundle size, API, examples, consumers of the packed tarball) with reports in
+  `.validation-reports/`, run by CI on every push and pull request (Node 20, 22 and 24).
 
 - The debug log (`debug: true`) also records lock-screen button presses and pauses or plays
   the browser or OS made by itself.

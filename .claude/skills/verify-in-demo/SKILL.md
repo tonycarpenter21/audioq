@@ -51,8 +51,8 @@ Demo conventions:
   rather than growing one tab: shared buttons are named controls composed per tab (see
   `playlistControls` in `v3Examples.ts`).
 - Live panels (now playing, captions, spectrums) go in `beside` in `tabComponentConfig.tsx`:
-  they stay in view next to the controls, and become a mini player on phones. Settings the
-  buttons use go in `above`.
+  they stay in view next to the controls; on phones they are shown in the dock at the bottom of
+  the screen (see "Phone layout" in the demo's CLAUDE.md). Settings the buttons use go in `above`.
 - Developer tools (the audioq event log) live in the on-page debug console, not on a tab;
   buttons whose result is a log call `showDebugConsole()`.
 - Read channel state with the `useChannel` hook (createChannelStore), not polling.
