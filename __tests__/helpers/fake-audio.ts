@@ -80,7 +80,10 @@ export class FakeAudio extends EventTarget {
     }
     this.baseTime = value;
     if (this.clockStartedAt !== undefined) this.clockStartedAt = performance.now();
-    if (FakeAudio.mediaClock) this.fire('seeked');
+    if (FakeAudio.mediaClock) {
+      this.fire('seeking');
+      this.fire('seeked');
+    }
   }
 
   private runClock(running: boolean): void {

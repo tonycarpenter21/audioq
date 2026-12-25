@@ -133,7 +133,11 @@ export interface HistoryEntry {
   id: number;
   /** Metadata given when the item was queued. */
   metadata: AudioMetadata | undefined;
-  /** Milliseconds of audio played before the item finished. */
+  /**
+   * Milliseconds of the file that played before the item finished: the audio heard, not the
+   * position reached. `startAt` and seeks are not counted, every pass of a loop is, and with
+   * repeat mode `'one'` each play-through reports its own.
+   */
   playedMs: number;
   /** Why the item finished. */
   reason: CompletionReason;
@@ -163,7 +167,10 @@ export interface AudioQueueOptions {
   metadata?: AudioMetadata | undefined;
   /** Playback speed for this item (0.25-4, pitch preserved). Multiplied with the channel rate. */
   playbackRate?: number | undefined;
-  /** Start playback this many milliseconds into the file (for resuming). */
+  /**
+   * Start playback this many milliseconds into the file (for resuming). By itself it is only a
+   * starting point: seeking can go back before it. Point cues before it do not fire.
+   */
   startAt?: number | undefined;
   /**
    * CORS mode for the element. Set this when the file is on another origin that sends CORS
@@ -176,7 +183,9 @@ export interface AudioQueueOptions {
   cues?: AudioCue[] | undefined;
   /**
    * Stop playback at this position (milliseconds) as if the file ended there. With `startAt` this
-   * plays one segment of a longer file (audio sprites); with `loop` the segment repeats.
+   * plays one segment of a longer file (audio sprites); with `loop` the segment repeats. Seeks
+   * stay inside the segment and `progress` runs from its start to its end, while `currentTime` and
+   * `duration` remain positions in the file.
    */
   endAt?: number | undefined;
   /** Queue limit for this call only. Overrides the channel and default limits. */
@@ -259,9 +268,15 @@ export interface FadeConfig {
 
 /** Playback state of the item at the front of a channel. */
 export interface AudioInfo {
-  /** Playback position in milliseconds. */
+  /**
+   * Playback position in the file in milliseconds: the timeline of `startAt`, `endAt`, cue times
+   * and `seekTo`, also for an item that plays a segment of the file.
+   */
   currentTime: number;
-  /** Duration in milliseconds (0 while unknown or for live streams). */
+  /**
+   * Duration of the file in milliseconds (0 while unknown or for live streams), also for an item
+   * that plays a segment of it.
+   */
   duration: number;
   /** File name taken from the URL, decoded. Not HTML-escaped: escape when rendering as HTML. */
   fileName: string;
@@ -279,7 +294,10 @@ export interface AudioInfo {
   metadata: AudioMetadata | undefined;
   /** Effective playback speed (item rate × channel rate). */
   playbackRate: number;
-  /** Progress from 0 to 1. */
+  /**
+   * How far through the item playback is, from 0 to 1: `currentTime / duration`, or for an item
+   * with `endAt` from 0 at `startAt` to 1 at `endAt`.
+   */
   progress: number;
   /** Items waiting after this one. */
   remainingInQueue: number;
@@ -315,11 +333,18 @@ export interface AudioCompleteInfo {
   id: number;
   /** Metadata given when the item was queued. */
   metadata: AudioMetadata | undefined;
-  /** Milliseconds of audio played before the item finished. */
+  /**
+   * Milliseconds of the file that played before the item finished: the audio heard, not the
+   * position reached. `startAt` and seeks are not counted, every pass of a loop is, and with
+   * repeat mode `'one'` each play-through reports its own.
+   */
   playedMs: number;
   /** Why the item finished. */
   reason: CompletionReason;
-  /** Items left in the channel after this one was removed. */
+  /**
+   * Items left in the channel after this one was removed (for an item replaced with `interrupt`,
+   * that includes the item that replaced it).
+   */
   remainingInQueue: number;
   /** Resolved source URL. */
   src: string;
@@ -339,7 +364,10 @@ export interface AudioErrorInfo {
   id: number;
   /** Metadata given when the item was queued. */
   metadata: AudioMetadata | undefined;
-  /** Items left in the channel after the failing one was removed. */
+  /**
+   * Items waiting behind the failing one. A failed item is removed; one blocked by the browser's
+   * autoplay rules stays at the front.
+   */
   remainingInQueue: number;
   /** Resolved source URL. */
   src: string;
@@ -415,7 +443,10 @@ export interface QueuedAudio {
 export interface PreloadResult {
   /** Size of the downloaded file in bytes (0 when it failed). */
   bytes: number;
-  /** Why it failed (network error, HTTP status, timeout, missing CORS headers). */
+  /**
+   * Why it failed (network error, HTTP status, timeout, missing CORS headers, an empty URL, or
+   * the file was released before it arrived).
+   */
   error?: Error | undefined;
   /** Whether the file is now in memory. */
   ok: boolean;

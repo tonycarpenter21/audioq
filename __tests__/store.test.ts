@@ -3,21 +3,25 @@
  * useSyncExternalStore and Svelte stores.
  */
 import {
+  clearVolumeDucking,
   createAudioQueue,
   destroyAllChannels,
   getAllChannelsInfo,
+  getCurrentAudioInfo,
   pauseChannel,
   queueAudio,
   resumeChannel,
   setChannelVolume,
   setMuted,
-  setPlaybackRate
+  setPlaybackRate,
+  setQueueConfig,
+  setVolumeDucking
 } from '../src/queue';
 import type { AudioQueue } from '../src/queue';
 import { getDefaultAudioQueue } from '../src/default-queue';
 import { createChannelStore } from '../src/store';
 import type { ChannelState } from '../src/store';
-import { audioAt, callArg, flush, installFakeAudio } from './helpers/fake-audio';
+import { advance, audioAt, callArg, flush, installFakeAudio } from './helpers/fake-audio';
 
 let queue: AudioQueue;
 const last = <T>(values: readonly T[]): T | undefined => values[values.length - 1];
@@ -147,6 +151,27 @@ describe('subscribe', () => {
     await flush();
     expect(listener).not.toHaveBeenCalled();
   });
+
+  test('a subscriber that throws does not keep the state from the others, and is reported', async () => {
+    const error = jest.fn();
+    setQueueConfig(queue, { logger: { error, warn: jest.fn() } });
+    const store = createChannelStore(0, queue);
+    const later = jest.fn();
+    let armed = false;
+    store.subscribe(() => {
+      if (armed) throw new Error('boom');
+    });
+    store.subscribe(later);
+    later.mockClear();
+    armed = true;
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    expect(later).toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(
+      'audioq: error in channel store subscriber',
+      expect.any(Error)
+    );
+  });
 });
 
 describe('while the channel is paused', () => {
@@ -183,6 +208,19 @@ describe('while the channel is paused', () => {
     setPlaybackRate(queue, 0, 1.5);
     expect(store.getSnapshot().current?.playbackRate).toBeCloseTo(1.5);
     expect(listener).toHaveBeenCalled();
+  });
+
+  test('follows ducking, and the end of ducking', async () => {
+    const { listener, store } = await pausedStore();
+    setVolumeDucking(queue, { duckingVolume: 0.2, priorityChannel: 1, priorityVolume: 1 });
+    await queueAudio(queue, '/voice.mp3', 1);
+    await advance(1000);
+    expect(getCurrentAudioInfo(queue, 0)?.volume).toBeCloseTo(0.2);
+    expect(store.getSnapshot().current?.volume).toBeCloseTo(0.2);
+    expect(listener).toHaveBeenCalled();
+    clearVolumeDucking(queue);
+    await advance(1000);
+    expect(store.getSnapshot().current?.volume).toBeCloseTo(1);
   });
 });
 

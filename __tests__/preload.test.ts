@@ -158,6 +158,14 @@ describe('preloadAudio', () => {
     expect(result?.error?.message).toMatch(/needs fetch/);
   });
 
+  test('an empty source is reported, not downloaded (it would resolve to the page itself)', async () => {
+    const queue = setup();
+    const [empty, blank] = await preloadAudio(['', '   '], queue);
+    expect(net.calls).toEqual([]);
+    expect(empty).toMatchObject({ bytes: 0, ok: false, src: '' });
+    expect(blank?.error).toBeInstanceOf(TypeError);
+  });
+
   test('works without AbortController (no timeout)', async () => {
     const original = globalThis.AbortController;
     Object.defineProperty(globalThis, 'AbortController', { configurable: true, value: undefined });
@@ -228,7 +236,19 @@ describe('releasePreloadedAudio', () => {
     await flush();
     releasePreloadedAudio('/a.mp3', queue);
     net.respond(`${BASE}/a.mp3`);
-    await expect(done).resolves.toEqual([{ bytes: 11, ok: true, src: `${BASE}/a.mp3` }]);
+    // `ok` means the file is in memory, and this one is not.
+    await expect(done).resolves.toMatchObject([{ bytes: 0, ok: false, src: `${BASE}/a.mp3` }]);
+    expect((await done)[0]?.error?.message).toMatch(/released while downloading/);
+    expect(isAudioPreloaded('/a.mp3', queue)).toBe(false);
+  });
+
+  test('a download that arrives after destroyAllChannels is not kept either', async () => {
+    const queue = setup();
+    const done = preloadAudio('/a.mp3', queue);
+    await flush();
+    await destroyAllChannels(queue);
+    net.respond(`${BASE}/a.mp3`);
+    await expect(done).resolves.toMatchObject([{ ok: false }]);
     expect(isAudioPreloaded('/a.mp3', queue)).toBe(false);
   });
 
@@ -293,6 +313,16 @@ describe('preloaded items and the rest of the queue', () => {
     await queueAudio(queue, '/a.mp3', 0, { dedupeMs: 1000 });
     const again = await queueAudio(queue, '/a.mp3', 0, { dedupeMs: 1000 });
     await expect(again.finished).resolves.toBe('skipped');
+  });
+
+  test('a preloaded file queued with an invalid endAt or cue leaves no object URL behind', async () => {
+    const queue = setup();
+    await preloaded(queue, '/a.mp3');
+    await expect(queueAudio(queue, '/a.mp3', 0, { endAt: -5 })).rejects.toThrow(RangeError);
+    await expect(queueAudio(queue, '/a.mp3', 0, { cues: [{ startMs: -1 }] })).rejects.toThrow(
+      RangeError
+    );
+    expect(urls.revoke).toHaveBeenCalledTimes(urls.create.mock.calls.length);
   });
 });
 

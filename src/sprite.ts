@@ -58,11 +58,11 @@ export const defineSprite = <Name extends string>(
   return {
     names,
     play: (name, channelNumber = 0, options = {}) => {
-      const segment = map[name] as SpriteSegment | undefined;
-      if (segment === undefined) {
+      // Only the map's own names: `map['constructor']` would find Object.prototype's.
+      if (!names.includes(name)) {
         return Promise.reject(new RangeError(`Unknown sprite "${name}"`));
       }
-      const { endMs, loop, startMs } = segmentOf(segment);
+      const { endMs, loop, startMs } = segmentOf(map[name]);
       return queueAudio(queue ?? getDefaultAudioQueue(), source, channelNumber, {
         ...options,
         endAt: endMs,

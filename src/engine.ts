@@ -161,6 +161,8 @@ export class QueueEngine {
   nextId: number = 1;
   /** Items whose skipped crossfade was already written to the debug log. */
   readonly noCrossfadeLogged: WeakSet<Item> = new WeakSet();
+  /** Items already warned about: cross-origin without CORS, so not panned or analyzed. */
+  readonly noRoutingWarned: WeakSet<Item> = new WeakSet();
   unlockArmed: boolean = false;
   visibilityArmed: boolean = false;
   readonly webAudio: WebAudioEngine = new WebAudioEngine();
@@ -238,15 +240,17 @@ export class QueueEngine {
     channelNumber: number,
     options: AudioQueueOptions
   ): { handle: QueuedAudio; item: Item } {
-    const { fileName, objectUrl, src } = this.resolveSource(source, options);
     const startAt = Number.isFinite(options.startAt) ? Math.max(0, options.startAt as number) : 0;
     const endAt = options.endAt;
     if (endAt !== undefined && !(Number.isFinite(endAt) && endAt > startAt)) {
       throw new RangeError('endAt must be a finite number of milliseconds after startAt');
     }
+    const cues = normalizeCues(options.cues);
+    // Last, once nothing can reject anymore: it may create an object URL that the item then owns.
+    const { fileName, objectUrl, src } = this.resolveSource(source, options);
     return this.buildItem(channelNumber, {
       crossOrigin: options.crossOrigin,
-      cues: normalizeCues(options.cues),
+      cues,
       endAt,
       fileName,
       loop: options.loop === true,
@@ -309,11 +313,15 @@ export class QueueEngine {
       activeCues: new Set(),
       blocked: false,
       channelNumber,
+      countedTo: undefined,
       disposers: [],
       element: undefined,
       id: this.nextId++,
-      lastCueMs: -1,
+      // Playback begins at startAt: point cues before it were never passed.
+      lastCueMs: settings.startAt - 1,
       loadTimer: undefined,
+      ownSeeks: 0,
+      playedMs: 0,
       playRequested: false,
       positionTimer: undefined,
       reloading: undefined,
@@ -373,16 +381,28 @@ export class QueueEngine {
       throw error;
     }
     if (dedupe) channel.markRecent(url, now + dedupeMs);
-    if (interrupt) this.clearChannel(channel);
+    const wasPaused = channel.paused;
+    const replaced = interrupt ? this.takeItems(channel) : [];
     if (room === 'drop-oldest') this.dropOldestWaiting(channel);
     if (options.addToFront === true && channel.items.length > 0) {
       channel.items.splice(1, 0, item);
     } else {
       channel.items.push(item);
     }
+    // The interrupting item is already in place, so whatever a complete listener queues while the
+    // replaced items are reported plays after it.
+    this.releaseItems(channel, replaced);
     this.emitQueueChange(channel);
     this.refresh(channel);
+    if (interrupt && wasPaused) this.emitResumed(channel);
     return handle;
+  }
+
+  /** Tells resume listeners that a paused channel plays again (a skip or an interrupt did it). */
+  emitResumed(channel: Channel): void {
+    const head = channel.head;
+    if (!head || channel.paused) return;
+    this.emitter.emit('resume', channel.channelNumber, this.describeHead(channel, head));
   }
 
   /**
@@ -450,6 +470,7 @@ export class QueueEngine {
         whenHead(() => this.onElementPlay(channel, item, element))
       ),
       listen(element, 'loadedmetadata', () => this.onLoadedMetadata(item, element)),
+      listen(element, 'seeking', () => this.onSeeking(item)),
       listen(element, 'error', () => {
         if (channel.outgoing === item) this.stopOutgoing(channel);
         else if (!item.settled) this.onElementError(channel, item);
@@ -490,7 +511,8 @@ export class QueueEngine {
     // that are same-origin, preloaded, or explicitly loaded with CORS.
     const elementSource = item.objectUrl ?? item.src;
     if (item.crossOrigin === undefined && !isSameOriginSource(elementSource, pageUrl)) {
-      if (forFeature) {
+      if (forFeature && !this.noRoutingWarned.has(item)) {
+        this.noRoutingWarned.add(item);
         this.config.logger?.warn(
           `audioq: cannot pan or analyze ${item.fileName}: cross-origin without CORS`
         );
@@ -569,6 +591,7 @@ export class QueueEngine {
     if (item.started) return;
     this.checkStartAt(item);
     item.started = true;
+    item.countedTo = this.positionOf(item);
     item.resolveStarted(true);
     this.emitter.emit('start', channel.channelNumber, {
       channelNumber: channel.channelNumber,
@@ -608,7 +631,8 @@ export class QueueEngine {
     this.clearLoadTimer(item);
     if (!item.blocked) {
       item.blocked = !item.started;
-      this.emitError(channel, item, AudioErrorType.AutoplayBlocked, error, 0);
+      const waiting = channel.items.length - 1;
+      this.emitError(channel, item, AudioErrorType.AutoplayBlocked, error, waiting);
     }
     // An error listener may have skipped, stopped or paused the item; then nothing is left to do.
     if (channel.head !== item || channel.paused) return;
@@ -640,15 +664,20 @@ export class QueueEngine {
     if (channel.head === item && !item.settled) this.advance(channel, 'error');
   }
 
-  /** Removes the current item and moves on to the next one. */
+  /**
+   * Removes the current item and moves on to the next one. With repeat mode 'all', an item that
+   * ended or was skipped goes to the end of the queue; one that failed does not.
+   */
   advance(channel: Channel, reason: CompletionReason): void {
     const head = channel.items.shift();
     if (!head) return;
+    if (reason !== 'error' && channel.repeat === 'all')
+      channel.items.push(this.copyForRepeat(head));
     // Skipping (`stopped`) plays the next item; an item that ends or fails while the user paused
     // (or while a pause is fading out) leaves the channel paused on the next item.
-    const pauseIntent = channel.paused || channel.pendingPause;
+    const wasPaused = channel.paused;
+    const pauseIntent = wasPaused || channel.pendingPause;
     const stayPaused = reason !== 'stopped' && pauseIntent && channel.items.length > 0;
-    const newlyPaused = stayPaused && !channel.paused;
     channel.paused = stayPaused;
     channel.pendingPause = false;
     if (!stayPaused) channel.hiddenPause = false;
@@ -658,9 +687,11 @@ export class QueueEngine {
     this.startGap(channel);
     this.refresh(channel);
     const next = channel.head;
-    if (newlyPaused && next) {
+    if (stayPaused && !wasPaused && next) {
       this.emitter.emit('pause', channel.channelNumber, this.describeHead(channel, next));
     }
+    // Skipping while paused plays the next item, so pause/resume listeners hear the channel resume.
+    if (wasPaused && !stayPaused) this.emitResumed(channel);
   }
 
   /** Reports a finished item (complete event and history), then releases it. */
@@ -671,12 +702,13 @@ export class QueueEngine {
 
   /** Emits the complete event for an item and records it in the channel history. */
   report(channel: Channel, item: Item, reason: CompletionReason, remainingInQueue: number): void {
+    this.countPlayed(item);
     const entry = {
       channelNumber: channel.channelNumber,
       fileName: item.fileName,
       id: item.id,
       metadata: item.metadata,
-      playedMs: this.positionOf(item),
+      playedMs: item.playedMs,
       reason,
       src: item.src
     };
@@ -686,6 +718,17 @@ export class QueueEngine {
 
   /** Removes every item from a channel: the current one is reported as stopped. */
   clearChannel(channel: Channel): void {
+    const removed = this.takeItems(channel);
+    this.releaseItems(channel, removed);
+    if (removed.length > 0) this.emitQueueChange(channel);
+    this.updateDucking();
+  }
+
+  /**
+   * Takes every item off a channel and resets its pause, gap and fades. The caller reports and
+   * releases the items with releaseItems.
+   */
+  takeItems(channel: Channel): Item[] {
     const removed = channel.items.splice(0, channel.items.length);
     channel.paused = false;
     channel.pendingPause = false;
@@ -693,11 +736,14 @@ export class QueueEngine {
     channel.clearGap();
     this.stopOutgoing(channel);
     this.resetFade(channel);
+    return removed;
+  }
+
+  /** Releases items taken off a channel; the one that was current is reported as stopped. */
+  releaseItems(channel: Channel, removed: readonly Item[]): void {
     const [head, ...rest] = removed;
-    if (head) this.retire(channel, head, 'stopped', 0);
+    if (head) this.retire(channel, head, 'stopped', channel.items.length);
     rest.forEach((item) => this.finalize(item, 'removed'));
-    if (removed.length > 0) this.emitQueueChange(channel);
-    this.updateDucking();
   }
 
   /** An item reached its end: loop its segment, repeat it, re-queue it, or move on. */
@@ -711,7 +757,6 @@ export class QueueEngine {
       this.retireForRepeat(channel, item);
       return;
     }
-    if (channel.repeat === 'all') channel.items.push(this.copyForRepeat(item));
     this.advance(channel, 'ended');
   }
 
@@ -719,11 +764,21 @@ export class QueueEngine {
   retireForRepeat(channel: Channel, item: Item): void {
     this.report(channel, item, 'ended', channel.items.length - 1);
     this.exitCues(item);
+    // Not started: the pause below is the engine's own, and the position is not followed (cues,
+    // played time) until the item plays again.
     item.started = false;
     item.playRequested = false;
     item.startAt = 0;
-    item.lastCueMs = -1;
-    if (item.element) item.element.currentTime = item.segmentStart / 1000;
+    item.lastCueMs = item.segmentStart - 1;
+    item.playedMs = 0;
+    item.countedTo = undefined;
+    const element = item.element;
+    if (element) {
+      // A segment that reached endAt is still playing (a file that ended is not). Pausing keeps the
+      // gap silent, and the play() that follows fires `playing` again, which marks the restart.
+      element.pause();
+      this.seek(item, element, item.segmentStart);
+    }
     this.startGap(channel);
     this.refresh(channel);
   }
@@ -758,9 +813,13 @@ export class QueueEngine {
     if (item.positionTimer !== undefined) clearTimeout(item.positionTimer);
     item.positionTimer = undefined;
     const element = item.element;
-    if (!element || item.settled || channel.head !== item) return;
+    if (!element || !this.isFollowed(channel, item)) return;
+    this.countPlayed(item);
     const position = this.positionOf(item);
     this.updateCues(channel, item, position);
+    // A cue listener may have stopped the item. While an iOS resume reloads the element the position
+    // is the remembered one, which no seek moves: the reloaded element's events plan what is next.
+    if (!this.isFollowed(channel, item) || item.reloading) return;
     if (channel.paused || element.paused) return;
     if (item.endAt !== undefined && position >= item.endAt - END_TOLERANCE_MS) {
       this.reachSegmentEnd(channel, item);
@@ -780,21 +839,33 @@ export class QueueEngine {
     );
   }
 
+  /**
+   * Whether an item's position is followed (cues, segment end, crossfade, played time): it is the
+   * current item and has started. Before it starts, or starts again for a repeat, nothing is.
+   */
+  isFollowed(channel: Channel, item: Item): boolean {
+    return channel.head === item && item.started && !item.settled;
+  }
+
   /** Fires enter/exit events for cues the position moved into or out of. */
   updateCues(channel: Channel, item: Item, position: number): void {
-    const last = item.lastCueMs;
+    // After a jump back (a seek, a loop starting over) a point cue exactly where it landed fires,
+    // as it does when playback or a forward seek arrives on it.
+    const last = position < item.lastCueMs ? position - 1 : item.lastCueMs;
     item.lastCueMs = position;
-    item.cues.forEach((cue, index) => {
+    for (const [index, cue] of item.cues.entries()) {
+      // A cue listener stopped the item: its remaining cues stay silent.
+      if (item.settled) return;
       if (cue.endMs === undefined) {
         if (last < cue.startMs && cue.startMs <= position) this.emitCue(channel, item, index, true);
-        return;
+        continue;
       }
       const inside = position >= cue.startMs && position < cue.endMs;
-      if (inside === item.activeCues.has(index)) return;
+      if (inside === item.activeCues.has(index)) continue;
       if (inside) item.activeCues.add(index);
       else item.activeCues.delete(index);
       this.emitCue(channel, item, index, inside);
-    });
+    }
   }
 
   /** Ends every ranged cue still active on an item (it stopped, ended or restarted). */
@@ -832,12 +903,14 @@ export class QueueEngine {
   /** Jumps back to the start of a looping segment (and plays on if the file had ended). */
   loopSegment(channel: Channel, item: Item): void {
     const element = item.element;
-    if (!element) return;
+    const end = item.endAt;
+    if (!element || end === undefined) return;
     this.exitCues(item);
-    item.lastCueMs = item.segmentStart - 1;
-    element.currentTime = item.segmentStart / 1000;
+    this.seek(item, element, item.segmentStart);
     if (element.paused && !channel.paused) void this.play(channel, item);
-    this.trackPosition(channel, item);
+    // Plan ahead only once the jump took effect. A source that cannot seek stays past the end, and
+    // planning from there would come straight back here; its next event tries again instead.
+    if (this.positionOf(item) < end - END_TOLERANCE_MS) this.trackPosition(channel, item);
   }
 
   /** Where the crossfade into the next item should start, if one applies. */
@@ -944,6 +1017,7 @@ export class QueueEngine {
     item.route = undefined;
     if (item.element) releaseElement(item.element);
     item.element = undefined;
+    item.ownSeeks = 0;
     item.playRequested = false;
   }
 
@@ -1058,7 +1132,7 @@ export class QueueEngine {
       const duration = restoring
         ? (ducking?.restoreTransitionDuration ?? DEFAULT_DUCK_TRANSITION_MS)
         : (ducking?.duckTransitionDuration ?? DEFAULT_DUCK_TRANSITION_MS);
-      channel.duckTween = startTween({
+      const tween = startTween({
         duration,
         easing: ducking?.transitionEasing ?? EasingType.EaseOut,
         from: channel.duckFactor,
@@ -1067,6 +1141,11 @@ export class QueueEngine {
           this.applyGain(channel);
         },
         to: target
+      });
+      channel.duckTween = tween;
+      // A paused item reports no progress by itself; its volume changed all the same.
+      void tween.done.then((completed) => {
+        if (completed) this.announceChange([channel]);
       });
     });
   }
@@ -1108,7 +1187,7 @@ export class QueueEngine {
   applyStartAt(item: Item, element: HTMLAudioElement): void {
     if (item.started || item.startAt <= 0) return;
     try {
-      element.currentTime = item.startAt / 1000;
+      this.seek(item, element, item.startAt);
     } catch {
       // Not seekable yet; retried on loadedmetadata.
     }
@@ -1126,7 +1205,7 @@ export class QueueEngine {
       `audioq: ${item.fileName} did not start at ${String(item.startAt)} ms: no HTTP Range support?`
     );
     try {
-      element.currentTime = item.startAt / 1000;
+      this.seek(item, element, item.startAt);
     } catch {
       // Still not seekable; playback continues from where it is.
     }
@@ -1145,8 +1224,12 @@ export class QueueEngine {
 
   /** Writes a line to the debug log (`debug: true`), next to the event lines. */
   debugLog(channel: Channel, message: string): void {
-    if (this.config.debug) {
+    if (!this.config.debug) return;
+    try {
       this.config.logger?.debug?.(`audioq [channel ${String(channel.channelNumber)}] ${message}`);
+    } catch (error) {
+      // A debug logger that throws must not stop playback part-way through an operation.
+      this.config.logger?.error('audioq: error in the debug logger', error);
     }
   }
 
@@ -1339,13 +1422,16 @@ export class QueueEngine {
   /** Stops a channel and forgets it, synchronously (no awaits, so nothing can interleave). */
   destroyNow(channelNumber: number): void {
     const channel = this.channels.get(channelNumber);
+    if (channel) this.clearChannel(channel);
+    this.emitter.clearChannel(channelNumber);
     if (channel) {
+      // A listener may have queued more while the channel stopped (a playlist that advances itself
+      // on complete). Forgotten first, the channel can take nothing more; then that is released too.
+      this.channels.delete(channelNumber);
       this.clearChannel(channel);
       channel.cancelTweens();
       channel.analyzer?.disconnect();
-      this.channels.delete(channelNumber);
     }
-    this.emitter.clearChannel(channelNumber);
     this.updateDucking();
   }
 
@@ -1467,12 +1553,72 @@ export class QueueEngine {
     return item.reloading?.durationMs ?? secondsToMs(item.element?.duration ?? NaN);
   }
 
-  /** Moves an item to a position (ms, clamped to the file), even while it is reloading. */
+  /**
+   * The part of the file (ms) an item plays and can be moved within: `startAt` to `endAt` for a
+   * segment (an item with `endAt`), otherwise the whole file. `end` is 0 while the length of the
+   * file is unknown.
+   */
+  rangeOf(item: Item): { end: number; start: number } {
+    const fileEnd = this.durationOf(item);
+    if (item.endAt === undefined) return { end: fileEnd, start: 0 };
+    return {
+      end: fileEnd > 0 ? Math.min(item.endAt, fileEnd) : item.endAt,
+      start: item.segmentStart
+    };
+  }
+
+  /** Moves an item to a position (ms, kept inside its range), even while it is reloading. */
   seekItem(item: Item, positionMs: number): void {
-    const durationMs = this.durationOf(item);
-    const target = Math.max(0, durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs);
-    if (item.reloading) item.reloading.positionMs = target;
-    else if (item.element) item.element.currentTime = target / 1000;
+    const { end, start } = this.rangeOf(item);
+    const target = Math.max(start, end > 0 ? Math.min(positionMs, end) : positionMs);
+    if (item.reloading) {
+      item.reloading.positionMs = target;
+      if (item.countedTo !== undefined) item.countedTo = target;
+    } else if (item.element) {
+      this.seek(item, item.element, target);
+    }
+  }
+
+  /**
+   * Moves an element to a position (ms). Every seek the engine makes goes through here, so the
+   * audio played is counted up to the jump and again from where it lands, never across it.
+   */
+  seek(item: Item, element: HTMLAudioElement, positionMs: number): void {
+    this.countPlayed(item);
+    const counting = item.countedTo !== undefined;
+    item.countedTo = undefined;
+    item.ownSeeks++;
+    try {
+      element.currentTime = positionMs / 1000;
+    } finally {
+      // Also when the element refuses the seek: counting goes on from wherever it is.
+      if (counting) item.countedTo = this.positionOf(item);
+    }
+  }
+
+  /** Adds the audio played since the position was last looked at to the item's played time. */
+  countPlayed(item: Item): void {
+    const from = item.countedTo;
+    if (from === undefined) return;
+    const position = this.positionOf(item);
+    if (position > from) item.playedMs += position - from;
+    item.countedTo = position;
+  }
+
+  /**
+   * The element began a seek. One the engine made is already accounted for; any other is a file
+   * with `loop` starting over by itself, which played to its end first.
+   */
+  onSeeking(item: Item): void {
+    if (item.ownSeeks > 0) {
+      item.ownSeeks--;
+      return;
+    }
+    const from = item.countedTo;
+    const position = this.positionOf(item);
+    if (from === undefined || item.element?.loop !== true || position >= from) return;
+    item.playedMs += Math.max(0, this.durationOf(item) - from) + position;
+    item.countedTo = position;
   }
 
   /** Before playing a paused item again: on iOS, reload it and seek back (see reloadAtPosition). */
@@ -1491,7 +1637,7 @@ export class QueueEngine {
     const reloading = item.reloading;
     if (!reloading) return;
     item.reloading = undefined;
-    element.currentTime = reloading.positionMs / 1000;
+    this.seek(item, element, reloading.positionMs);
   }
 
   /**
@@ -1502,6 +1648,7 @@ export class QueueEngine {
     const element = item.element;
     const duration = this.durationOf(item);
     const currentTime = this.positionOf(item);
+    const { end, start } = this.rangeOf(item);
     const isPaused = channel.paused || (element?.paused ?? true);
     return {
       currentTime,
@@ -1514,7 +1661,7 @@ export class QueueEngine {
       isPlaying: !isPaused && item.started && !(element?.ended ?? false),
       metadata: item.metadata,
       playbackRate: channel.effectiveRate(),
-      progress: duration > 0 ? Math.min(1, currentTime / duration) : 0,
+      progress: end > start ? Math.min(1, Math.max(0, (currentTime - start) / (end - start))) : 0,
       remainingInQueue: Math.max(0, channel.items.length - 1),
       src: item.src,
       volume: channel.effectiveGain(this.masterGain())

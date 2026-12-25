@@ -48,7 +48,7 @@ import {
   type WebAudioMode,
   type WebAudioSupport
 } from './types.js';
-import { assertChannelNumber, clampUnit } from './utils.js';
+import { assertChannelNumber, clampUnit, MAX_TIMER_MS } from './utils.js';
 import { describeWebAudioSupport } from './web-audio.js';
 
 /**
@@ -191,7 +191,9 @@ export async function queueAudioPriority(
 }
 
 /**
- * Stops the current item and starts the next one.
+ * Stops the current item and starts the next one, also when the channel is paused (the resume
+ * event fires for the item that plays). With repeat mode `'all'` the skipped item goes to the end
+ * of the queue.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel (defaults to 0)
  */
@@ -251,6 +253,8 @@ export async function destroyAllChannels(queue: AudioQueue): Promise<void> {
   // right after this call belongs to the fresh state.
   [...engine.channels.keys()].forEach((channelNumber) => engine.destroyNow(channelNumber));
   engine.emitter.clear();
+  // A listener of one channel may have queued on another that was already destroyed.
+  [...engine.channels.keys()].forEach((channelNumber) => engine.destroyNow(channelNumber));
   engine.ducking = undefined;
   engine.globalVolume = 1;
   engine.globalMuted = false;
@@ -846,7 +850,9 @@ export function unlockAudio(queue: AudioQueue): void {
  * Jumps to a position in the current item.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
- * @param positionMs - Position in milliseconds (clamped to the item's length)
+ * @param positionMs - Position in the file in milliseconds, like `currentTime`. Clamped to the
+ * file, or for an item with `endAt` to its segment (`startAt` to `endAt`), so `seekTo(channel, 0)`
+ * restarts a segment at its own start
  * @returns True when there was an item to seek
  */
 export function seekTo(queue: AudioQueue, channelNumber: number, positionMs: number): boolean {
@@ -858,7 +864,8 @@ export function seekTo(queue: AudioQueue, channelNumber: number, positionMs: num
 }
 
 /**
- * Moves forward (positive) or back (negative) in the current item, like a 15-second skip.
+ * Moves forward (positive) or back (negative) in the current item, like a 15-second skip. Stays
+ * inside the file, or inside the segment of an item with `endAt`, as `seekTo` does.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
  * @param offsetMs - Milliseconds to move
@@ -899,7 +906,9 @@ export function getPlaybackRate(queue: AudioQueue, channelNumber: number = 0): n
 
 /**
  * Chooses what happens when an item ends: `'off'` moves on, `'one'` replays the item,
- * `'all'` moves the finished item to the end of the queue so the queue repeats.
+ * `'all'` moves the finished item to the end of the queue so the queue repeats. With `'all'`, an
+ * item skipped with stopCurrentAudioInChannel goes to the end of the queue too; one that fails
+ * does not.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
  * @param mode - Repeat mode
@@ -952,12 +961,13 @@ export async function shuffleQueue(
  * Adds a pause between items on a channel.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
- * @param gapMs - Silence between items in milliseconds (0 for none)
+ * @param gapMs - Silence between items in milliseconds (0 for none, at most 2147483647: the
+ * longest a browser timer can wait)
  */
 export function setChannelGap(queue: AudioQueue, channelNumber: number, gapMs: number): void {
   const engine = engineOf(queue);
-  if (!Number.isFinite(gapMs) || gapMs < 0) {
-    throw new RangeError('gapMs must be 0 or a positive number of milliseconds');
+  if (!(gapMs >= 0 && gapMs <= MAX_TIMER_MS)) {
+    throw new RangeError(`gapMs must be a number of milliseconds from 0 to ${MAX_TIMER_MS}`);
   }
   engine.channel(channelNumber).gapMs = gapMs;
 }
@@ -1264,7 +1274,8 @@ export function offAudioComplete(
 }
 
 /**
- * Listens for pauses on a channel.
+ * Listens for pauses on a channel. Pause and resume events are about the current item: a paused
+ * channel that is stopped or runs out of items fires `complete`, not `resume`.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
  * @param callback - Listener, called with the channel number and playback information
@@ -1301,7 +1312,8 @@ export function offAudioPause(
 }
 
 /**
- * Listens for resumes on a channel.
+ * Listens for resumes on a channel: resumeChannel and its variants, the browser or OS resuming
+ * playback, and a skip or an `interrupt` on a paused channel (which play the next item).
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel
  * @param callback - Listener, called with the channel number and playback information

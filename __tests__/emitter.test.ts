@@ -156,6 +156,19 @@ describe('Emitter', () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  test('an onEmit hook that throws is reported, and the listeners are still called', () => {
+    const onError = jest.fn();
+    const failure = new Error('the debug log failed');
+    const emitter: Emitter<Events> = new Emitter(onError, () => {
+      throw failure;
+    });
+    const listener = jest.fn();
+    emitter.on('ping', 0, listener);
+    expect(() => emitter.emit('ping', 0, 1)).not.toThrow();
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(listener).toHaveBeenCalledWith(1);
+  });
+
   test('clear, clearChannel and off without a key keep listeners marked to survive resets', () => {
     const { emitter } = make();
     const kept = keepAcrossReset(jest.fn());

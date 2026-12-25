@@ -59,6 +59,13 @@ describe('defineSprite', () => {
     await expect(sfx.play('nope' as 'coin')).rejects.toThrow(/Unknown sprite "nope"/);
   });
 
+  test('names inherited from Object.prototype are unknown too', async () => {
+    const sfx = defineSprite('/sfx/sprite.mp3', { coin: [0, 300] }, queue);
+    await expect(sfx.play('constructor' as 'coin')).rejects.toThrow(RangeError);
+    await expect(sfx.play('toString' as 'coin')).rejects.toThrow(/Unknown sprite "toString"/);
+    expect(getQueueLength(queue)).toBe(0);
+  });
+
   test.each([
     [{ bad: [300, 300] as const }],
     [{ bad: [-1, 100] as const }],

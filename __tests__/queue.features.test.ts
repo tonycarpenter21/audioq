@@ -124,6 +124,29 @@ describe('Blob and File sources', () => {
     expect(urls.revoke).toHaveBeenCalledTimes(2);
   });
 
+  test('a Blob rejected for an invalid endAt or cue leaves no object URL behind', async () => {
+    const urls = installObjectUrls();
+    const queue = setup();
+    await expect(
+      queueAudio(queue, new Blob(['x']), 0, { endAt: 100, startAt: 500 })
+    ).rejects.toThrow(RangeError);
+    await expect(
+      queueAudio(queue, new Blob(['x']), 0, { cues: [{ startMs: -1 }] })
+    ).rejects.toThrow(RangeError);
+    expect(urls.revoke).toHaveBeenCalledTimes(urls.create.mock.calls.length);
+  });
+
+  test('a Blob queued by a complete listener while everything is destroyed is released too', async () => {
+    const urls = installObjectUrls();
+    const queue = setup();
+    onAudioComplete(queue, 0, () => void queueAudio(queue, new Blob(['next'])));
+    await playing(queue, '/a.mp3');
+    await destroyAllChannels(queue);
+    await flush();
+    expect(urls.create).toHaveBeenCalledTimes(1);
+    expect(urls.revoke).toHaveBeenCalledTimes(1);
+  });
+
   test('rejects values that are neither a URL nor a Blob', async () => {
     await expect(queueAudio(setup(), {} as unknown as string)).rejects.toThrow(TypeError);
   });
@@ -181,6 +204,33 @@ describe('interrupt', () => {
     await queueAudio(queue, '/now.mp3', 0, { interrupt: true });
     expect(isChannelPaused(queue)).toBe(false);
     expect(getCurrentAudioInfo(queue)?.fileName).toBe('now.mp3');
+  });
+
+  test('on a paused channel fires resume for the item that plays', async () => {
+    const queue = setup();
+    const events: string[] = [];
+    onAudioPause(queue, 0, (_channel, info) => events.push(`pause ${info.fileName}`));
+    onAudioResume(queue, 0, (_channel, info) => events.push(`resume ${info.fileName}`));
+    await playing(queue, '/a.mp3');
+    await pauseChannel(queue);
+    await queueAudio(queue, '/now.mp3', 0, { interrupt: true });
+    expect(events).toEqual(['pause a.mp3', 'resume now.mp3']);
+  });
+
+  test('plays the new item first, even when a complete listener queues a follow-up', async () => {
+    const queue = setup();
+    const remaining: number[] = [];
+    onAudioComplete(queue, 0, (info) => {
+      remaining.push(info.remainingInQueue);
+      if (info.fileName === 'a.mp3') void queueAudio(queue, '/follow-up.mp3');
+    });
+    await playing(queue, '/a.mp3');
+    await queueAudio(queue, '/barge-in.mp3', 0, { interrupt: true });
+    await flush();
+    expect(names(queue)).toEqual(['barge-in.mp3', 'follow-up.mp3']);
+    expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+    // The interrupting item is what is left when the interrupted one completes.
+    expect(remaining).toEqual([1]);
   });
 });
 
@@ -318,6 +368,17 @@ describe('startAt and seeking', () => {
     expect(seekTo(queue, 0, 3000)).toBe(true);
     expect(audioAt(0).currentTime).toBe(3);
   });
+
+  test('startAt alone is a starting point: seeks and progress cover the whole file', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/podcast.mp3', 0, { startAt: 5000 });
+    await flush();
+    expect(getCurrentAudioInfo(queue)?.progress).toBe(0.5);
+    expect(seekBy(queue, 0, -3000)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(2);
+    expect(seekTo(queue, 0, 0)).toBe(true);
+    expect(audioAt(0).currentTime).toBe(0);
+  });
 });
 
 describe('repeat modes', () => {
@@ -367,12 +428,27 @@ describe('repeat modes', () => {
     expect(urls.revoke).toHaveBeenCalledTimes(1);
   });
 
-  test('"all" does not repeat stopped or failed items', async () => {
+  test('"all" keeps a skipped item in the rotation, but not a failed one', async () => {
     const queue = setup();
     setRepeatMode(queue, 0, 'all');
-    await playing(queue, '/a.mp3', '/b.mp3');
+    await playing(queue, '/a.mp3', '/b.mp3', '/c.mp3');
+    await stopCurrentAudioInChannel(queue); // what the lock screen's next button does
+    expect(names(queue)).toEqual(['b.mp3', 'c.mp3', 'a.mp3']);
+    audioAt(1).fail(4);
+    expect(names(queue)).toEqual(['c.mp3', 'a.mp3']);
+    await stopAllAudioInChannel(queue);
+    expect(names(queue)).toEqual([]);
+  });
+
+  test('"all" with one item: skipping it plays it again from the start', async () => {
+    const queue = setup();
+    setRepeatMode(queue, 0, 'all');
+    await playing(queue, '/a.mp3');
+    audioAt(0).tick(4);
     await stopCurrentAudioInChannel(queue);
-    expect(names(queue)).toEqual(['b.mp3']);
+    await flush();
+    expect(names(queue)).toEqual(['a.mp3']);
+    expect(getCurrentAudioInfo(queue)).toMatchObject({ currentTime: 0, isPlaying: true });
   });
 
   test('validates the mode and reports the default', () => {
@@ -478,6 +554,31 @@ describe('gaps between items', () => {
     expect(() => setChannelGap(queue, 0, NaN)).toThrow(RangeError);
     expect(getChannelGap(queue, 5)).toBe(0);
   });
+
+  test('a gap longer than a timer can wait is rejected (such a timer fires at once)', () => {
+    const queue = setup();
+    expect(() => setChannelGap(queue, 0, 2 ** 31)).toThrow(RangeError);
+    expect(() => setChannelGap(queue, 0, Infinity)).toThrow(RangeError);
+    setChannelGap(queue, 0, 2 ** 31 - 1);
+    expect(getChannelGap(queue, 0)).toBe(2 ** 31 - 1);
+  });
+
+  test('with repeat "one", a segment is silent during the gap and then plays again', async () => {
+    FakeAudio.mediaClock = true;
+    const queue = setup();
+    const starts = jest.fn();
+    onAudioStart(queue, 0, starts);
+    setRepeatMode(queue, 0, 'one');
+    setChannelGap(queue, 0, 1000);
+    await queueAudio(queue, '/a.mp3', 0, { endAt: 2300, startAt: 2000 });
+    await flush();
+    await advance(320, 10); // the segment has ended; the gap is running
+    expect(audioAt(0).paused).toBe(true);
+    expect(audioAt(0).currentTime).toBe(2);
+    await advance(1000, 10);
+    expect(audioAt(0).paused).toBe(false);
+    expect(starts).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('history', () => {
@@ -495,6 +596,45 @@ describe('history', () => {
     ]);
     expect(history[0]).toMatchObject({ channelNumber: 0, src: 'http://localhost/a.mp3' });
     expect(typeof history[0]?.finishedAt).toBe('number');
+  });
+
+  test('playedMs is the audio that played, not the position reached', async () => {
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    FakeAudio.mediaClock = true;
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await queueAudio(queue, '/episode.mp3', 0, { startAt: 754000 });
+    audioAt(0).startPlaying(3600);
+    await advance(1000, 10);
+    seekTo(queue, 0, 60000);
+    await advance(500, 10);
+    await stopCurrentAudioInChannel(queue);
+    expect((callArg(complete) as { playedMs: number }).playedMs).toBeCloseTo(1500);
+    expect(getHistory(queue)[0]?.playedMs).toBeCloseTo(1500);
+  });
+
+  test('playedMs is 0 for an item stopped before it started', async () => {
+    FakeAudio.defaultPlayBehavior = 'resolve-silently';
+    const queue = setup();
+    await queueAudio(queue, '/episode.mp3', 0, { startAt: 754000 });
+    await stopCurrentAudioInChannel(queue);
+    expect(getHistory(queue)[0]?.playedMs).toBe(0);
+  });
+
+  test('playedMs counts every pass of a looping file', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/music.mp3', 0, { loop: true });
+    await flush();
+    const audio = audioAt(0);
+    audio.tick(9.9);
+    // The browser starts the 10 s file over by itself: a seek the engine did not make.
+    audio.currentTime = 0;
+    audio.fire('seeking');
+    audio.fire('seeked');
+    audio.tick(0.2);
+    await stopCurrentAudioInChannel(queue);
+    expect(getHistory(queue)[0]?.playedMs).toBeCloseTo(10200);
   });
 
   test('keeps at most historySize entries; 0 disables it', async () => {
@@ -800,6 +940,37 @@ describe('debug log', () => {
       queueAudio(setup({ debug: true, logger: { error: jest.fn(), warn: jest.fn() } }), '/a.mp3')
     ).resolves.toBeDefined();
     await expect(queueAudio(setup({ debug: true, logger: null }), '/a.mp3')).resolves.toBeDefined();
+  });
+
+  test('a debug logger that throws on an event does not stop the operation part-way', async () => {
+    const error = jest.fn();
+    const debug = (message: unknown, payload: unknown): void => {
+      if (String(message).endsWith('complete')) JSON.stringify(payload); // throws on the cycle
+    };
+    const queue = setup({ debug: true, logger: { debug, error, warn: jest.fn() } });
+    const metadata: Record<string, unknown> = { title: 'A' };
+    metadata['self'] = metadata;
+    await queueAudio(queue, '/a.mp3', 0, { metadata });
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    await stopCurrentAudioInChannel(queue);
+    await flush();
+    expect(audioAt(0).paused).toBe(true);
+    expect(names(queue)).toEqual(['b.mp3']);
+    expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+    expect(error).toHaveBeenCalledWith('audioq: error in event listener', expect.any(TypeError));
+  });
+
+  test('a debug logger that throws on a log line is reported, and playback state stays right', async () => {
+    const error = jest.fn();
+    const debug = (message: unknown): void => {
+      if (String(message).includes('not audioq')) throw new Error('logger is down');
+    };
+    const queue = setup({ debug: true, logger: { debug, error, warn: jest.fn() } });
+    await playing(queue, '/a.mp3');
+    audioAt(0).externalPause();
+    expect(isChannelPaused(queue)).toBe(true);
+    expect(error).toHaveBeenCalledWith('audioq: error in the debug logger', expect.any(Error));
   });
 });
 

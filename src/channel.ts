@@ -31,6 +31,11 @@ export interface Item {
   reloading: { durationMs: number; positionMs: number } | undefined;
   /** Channel number. */
   readonly channelNumber: number;
+  /**
+   * Position (ms) up to which `playedMs` has been counted; undefined until playback starts, and
+   * during a seek the engine makes.
+   */
+  countedTo: number | undefined;
   /** CORS mode for the element. */
   readonly crossOrigin: 'anonymous' | 'use-credentials' | undefined;
   /** Cues sorted by start time. */
@@ -57,6 +62,13 @@ export interface Item {
   objectUrl: string | undefined;
   /** Item playback speed (multiplied with the channel rate). */
   readonly playbackRate: number;
+  /** Seeks the engine made whose `seeking` event the element has not fired yet. */
+  ownSeeks: number;
+  /**
+   * Audio played in this play-through (ms): positions the item moved through while playing, not
+   * the distance of seeks, loop jumps or the start offset.
+   */
+  playedMs: number;
   /** Timer that wakes the position tracker at the next cue, segment end or crossfade. */
   positionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whether play() has been requested since the item became current or was last paused. */

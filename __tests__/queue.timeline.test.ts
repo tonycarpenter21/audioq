@@ -164,6 +164,39 @@ describe('segments (endAt)', () => {
     expect(copies[0]?.currentTime).toBeCloseTo(0.2, 1);
   });
 
+  test('seeks stay inside a segment, and progress runs from its start to its end', async () => {
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await queueAudio(queue, '/sprite.mp3', 0, { endAt: 1500, startAt: 1000 });
+    await flush();
+    audioAt(0).duration = 60;
+    await advance(250, 10); // half of the 500 ms segment
+    // currentTime and duration are positions in the file; progress is through the segment.
+    expect(getCurrentAudioInfo(queue)).toMatchObject({ currentTime: 1250, duration: 60000 });
+    expect(getCurrentAudioInfo(queue)?.progress).toBeCloseTo(0.5);
+    seekTo(queue, 0, 0);
+    expect(audioAt(0).currentTime).toBe(1);
+    expect(getCurrentAudioInfo(queue)?.progress).toBe(0);
+    // Past the end lands on the end, which finishes the segment like the end of a file does.
+    seekTo(queue, 0, 30000);
+    expect(callArg(complete)).toMatchObject({ reason: 'ended' });
+    expect(getQueueLength(queue)).toBe(0);
+  });
+
+  test('playedMs of a segment is its own length, and each repeat reports its own', async () => {
+    const queue = setup();
+    const played: number[] = [];
+    onAudioComplete(queue, 0, (info) => played.push(info.playedMs));
+    setRepeatMode(queue, 0, 'one');
+    await queueAudio(queue, '/sprite.mp3', 0, { endAt: 2300, startAt: 2000 });
+    await flush();
+    await advance(650, 10);
+    expect(played).toHaveLength(2);
+    expect(played[0]).toBeCloseTo(300, 0);
+    expect(played[1]).toBeCloseTo(300, 0);
+  });
+
   test('items without endAt still end normally', async () => {
     const queue = setup();
     await queueAudio(queue, '/a.mp3');
@@ -297,6 +330,90 @@ describe('cues', () => {
     [[{ endMs: Infinity, startMs: 0 }]]
   ])('rejects invalid cues %p', async (cues) => {
     await expect(queueAudio(setup(), '/a.mp3', 0, { cues })).rejects.toThrow(RangeError);
+  });
+
+  test('point cues before startAt do not fire when playback starts at startAt', async () => {
+    const queue = setup();
+    const seen = collect(queue);
+    await queueAudio(queue, '/episode.mp3', 0, {
+      cues: [
+        { startMs: 1000, text: 'chapter 1' },
+        { startMs: 2000, text: 'chapter 2' },
+        { startMs: 5000, text: 'chapter 3' },
+        { startMs: 9000, text: 'chapter 4' }
+      ],
+      startAt: 5000
+    });
+    await flush();
+    expect(seen.map((info) => info.cue.text)).toEqual(['chapter 3']);
+  });
+
+  test('a looping segment fires the same cues on its first pass as on later passes', async () => {
+    const queue = setup();
+    const seen = collect(queue);
+    await queueAudio(queue, '/sprite.mp3', 0, {
+      cues: [
+        { startMs: 500, text: 'before the segment' },
+        { startMs: 1200, text: 'inside' }
+      ],
+      endAt: 1500,
+      loop: true,
+      startAt: 1000
+    });
+    await flush();
+    await advance(480, 10);
+    const firstPass = seen.map((info) => info.cue.text);
+    seen.length = 0;
+    await advance(500, 10);
+    expect(firstPass).toEqual(['inside']);
+    expect(seen.map((info) => info.cue.text)).toEqual(['inside']);
+  });
+
+  test('seeking back exactly onto a point cue fires it, as seeking forward onto it does', async () => {
+    const queue = setup();
+    const seen = collect(queue);
+    await queueAudio(queue, '/a.mp3', 0, { cues: [{ startMs: 2000, text: 'chapter' }] });
+    await flush();
+    seekTo(queue, 0, 2000); // forward, exactly onto the cue
+    expect(seen).toHaveLength(1);
+    seekTo(queue, 0, 5000);
+    seekTo(queue, 0, 2000); // "previous chapter": back, exactly onto the cue
+    await advance(300, 10);
+    expect(seen).toHaveLength(2);
+  });
+
+  test('a point cue at 0 fires on every pass of a looping file', async () => {
+    FakeAudio.mediaClock = false;
+    const queue = setup();
+    const seen = collect(queue);
+    await queueAudio(queue, '/loop.mp3', 0, { cues: [{ startMs: 0, text: 'beat' }], loop: true });
+    await flush();
+    expect(seen).toHaveLength(1);
+    audioAt(0).tick(9.9);
+    // The browser starts the file over by itself (a seek to 0), then plays on.
+    audioAt(0).currentTime = 0;
+    audioAt(0).fire('seeked');
+    audioAt(0).tick(0.2);
+    expect(seen).toHaveLength(2);
+  });
+
+  test('no cue fires for an item after a cue listener stopped it', async () => {
+    const queue = setup();
+    const seen: [string | undefined, boolean][] = [];
+    onAudioCue(queue, 0, (info) => {
+      seen.push([info.cue.text, info.active]);
+      if (info.cue.text === 'cut here') void stopAllAudioInChannel(queue);
+    });
+    await queueAudio(queue, '/a.mp3', 0, {
+      cues: [
+        { startMs: 1000, text: 'cut here' },
+        { endMs: 2000, startMs: 1000, text: 'caption' }
+      ]
+    });
+    await flush();
+    await advance(1100, 10);
+    // A caption shown for a stopped item would never be hidden again.
+    expect(seen).toEqual([['cut here', true]]);
   });
 });
 
@@ -474,6 +591,61 @@ describe('looping segments', () => {
     expect(getCurrentAudioInfo(queue, 0)?.fileName).toBe('sprite.mp3');
     expect(audioAt(0).currentTime).toBe(9);
     expect(audioAt(0).playCalls).toBe(2);
+  });
+
+  test('on iOS, a loop paused at its end and resumed does not recurse while the element reloads', async () => {
+    setUserAgent(IPHONE_UA);
+    FakeAudio.mediaClock = false;
+    const queue = setup();
+    await queueAudio(queue, '/engine.mp3', 0, { endAt: 4000, loop: true, startAt: 1000 });
+    await flush();
+    await pauseChannel(queue);
+    audioAt(0).currentTime = 3.995; // iOS plays on for a few tens of ms after pause()
+    void resumeChannel(queue); // reloads the element; the paused position is reported meanwhile
+    // Anything that plans from the position before the reload finishes, such as a repeat setting.
+    expect(() => setRepeatMode(queue, 0, 'off')).not.toThrow();
+    await flush();
+    // Reloaded, the element is back at the paused position, and the loop starts over from there.
+    expect(audioAt(0).currentTime).toBeCloseTo(1, 1);
+    expect(audioAt(0).paused).toBe(false);
+  });
+
+  test('a source that cannot seek does not recurse at the end of the loop', async () => {
+    const queue = setup();
+    await queueAudio(queue, '/loop.mp3', 0, { endAt: 1500, loop: true, startAt: 1000 });
+    await flush();
+    FakeAudio.ignoredSeeks = Infinity; // no HTTP Range support, or a stream
+    await expect(advance(520, 10)).resolves.toBeUndefined();
+    expect(getQueueLength(queue)).toBe(1);
+  });
+
+  test('playedMs counts every pass of a looping segment', async () => {
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await queueAudio(queue, '/sprite.mp3', 0, { endAt: 2500, loop: true, startAt: 2000 });
+    await flush();
+    await advance(1250, 10); // two and a half passes of the 500 ms segment
+    await stopAllAudioInChannel(queue);
+    expect((callArg(complete) as { playedMs: number }).playedMs).toBeCloseTo(1250, 0);
+  });
+
+  test('on iOS, pausing and resuming (which reloads the element) does not add to playedMs', async () => {
+    setUserAgent(IPHONE_UA);
+    const queue = setup();
+    const complete = jest.fn();
+    onAudioComplete(queue, 0, complete);
+    await queueAudio(queue, '/a.mp3', 0, { startAt: 3000 });
+    await flush();
+    await advance(1000, 10);
+    await pauseChannel(queue);
+    await resumeChannel(queue);
+    await flush();
+    expect(audioAt(0).loadCalls).toBe(1);
+    expect(audioAt(0).currentTime).toBeCloseTo(4);
+    await advance(500, 10);
+    await stopAllAudioInChannel(queue);
+    expect((callArg(complete) as { playedMs: number }).playedMs).toBeCloseTo(1500, 0);
   });
 });
 

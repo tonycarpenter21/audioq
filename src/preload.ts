@@ -64,8 +64,15 @@ const download = (url: string, timeoutMs: number): Promise<Blob> => {
     .finally(() => clearTimeout(timer));
 };
 
+const failed = (src: string, error: Error): PreloadResult => ({ bytes: 0, error, ok: false, src });
+
 /** Downloads one file into a queue's memory; never rejects. Concurrent calls share a download. */
-const preloadOne = (queue: AudioQueue, url: string): Promise<PreloadResult> => {
+const preloadOne = (queue: AudioQueue, source: string): Promise<PreloadResult> => {
+  // An empty URL would resolve to the page itself.
+  if (source.trim().length === 0) {
+    return Promise.resolve(failed('', new TypeError('source must be a non-empty URL string')));
+  }
+  const url = urlOf(source);
   const memory = memoryOf(queue);
   const cached = memory.files.get(url);
   if (cached) return Promise.resolve({ bytes: cached.size, ok: true, src: url });
@@ -75,15 +82,14 @@ const preloadOne = (queue: AudioQueue, url: string): Promise<PreloadResult> => {
   const isCurrent = (): boolean => peekMemory(queue)?.downloads.get(url) === attempt;
   const attempt: Promise<PreloadResult> = download(url, getQueueConfig(queue).loadTimeoutMs).then(
     (blob) => {
-      if (isCurrent()) {
-        memory.downloads.delete(url);
-        memory.files.set(url, blob);
-      }
+      if (!isCurrent()) return failed(url, new Error(`${url} was released while downloading`));
+      memory.downloads.delete(url);
+      memory.files.set(url, blob);
       return { bytes: blob.size, ok: true, src: url };
     },
     (error: unknown) => {
       if (isCurrent()) memory.downloads.delete(url);
-      return { bytes: 0, error: toError(error, 'Preload failed'), ok: false, src: url };
+      return failed(url, toError(error, 'Preload failed'));
     }
   );
   memory.downloads.set(url, attempt);
@@ -94,8 +100,9 @@ const preloadOne = (queue: AudioQueue, url: string): Promise<PreloadResult> => {
  * Downloads files into memory so they start instantly and keep working offline. Items queued
  * with a preloaded URL play from memory (also making `startAt` and sprites independent of the
  * server's Range support). Files from another origin need CORS headers; downloads time out after
- * `loadTimeoutMs`. Never rejects: check each result's `ok`. A file that failed still plays from
- * the network.
+ * `loadTimeoutMs`. Never rejects: check each result's `ok`, which is false when the download
+ * failed, the URL is empty, or the file was released (or the queue destroyed) before it arrived.
+ * A file that failed still plays from the network.
  * @param sources - URL or URLs
  * @param queue - Queue the files are for (defaults to the default queue)
  * @returns One result per URL, in order
@@ -109,7 +116,7 @@ export const preloadAudio = (
   sources: string | readonly string[],
   queue: AudioQueue = getDefaultAudioQueue()
 ): Promise<PreloadResult[]> =>
-  Promise.all(list(sources).map((source) => preloadOne(queue, urlOf(source))));
+  Promise.all(list(sources).map((source) => preloadOne(queue, source)));
 
 /**
  * Whether a URL is preloaded (and not released).

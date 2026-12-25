@@ -113,7 +113,9 @@ export const queueAudioPriority = (
   onQueue.queueAudioPriority(getDefaultAudioQueue(), source, channelNumber, options);
 
 /**
- * Stops the current item and starts the next one.
+ * Stops the current item and starts the next one, also when the channel is paused (the resume
+ * event fires for the item that plays). With repeat mode `'all'` the skipped item goes to the end
+ * of the queue.
  * @param channelNumber - Channel (defaults to 0)
  */
 export const stopCurrentAudioInChannel = (channelNumber?: number): Promise<void> =>
@@ -499,14 +501,17 @@ export const unlockAudio = (): void => onQueue.unlockAudio(getDefaultAudioQueue(
 /**
  * Jumps to a position in the current item.
  * @param channelNumber - Channel
- * @param positionMs - Position in milliseconds (clamped to the item's length)
+ * @param positionMs - Position in the file in milliseconds, like `currentTime`. Clamped to the
+ * file, or for an item with `endAt` to its segment (`startAt` to `endAt`), so `seekTo(channel, 0)`
+ * restarts a segment at its own start
  * @returns True when there was an item to seek
  */
 export const seekTo = (channelNumber: number, positionMs: number): boolean =>
   onQueue.seekTo(getDefaultAudioQueue(), channelNumber, positionMs);
 
 /**
- * Moves forward (positive) or back (negative) in the current item, like a 15-second skip.
+ * Moves forward (positive) or back (negative) in the current item, like a 15-second skip. Stays
+ * inside the file, or inside the segment of an item with `endAt`, as `seekTo` does.
  * @param channelNumber - Channel
  * @param offsetMs - Milliseconds to move
  * @returns True when there was an item to seek
@@ -533,7 +538,9 @@ export const getPlaybackRate = (channelNumber?: number): number =>
 
 /**
  * Chooses what happens when an item ends: `'off'` moves on, `'one'` replays the item,
- * `'all'` moves the finished item to the end of the queue so the queue repeats.
+ * `'all'` moves the finished item to the end of the queue so the queue repeats. With `'all'`, an
+ * item skipped with stopCurrentAudioInChannel goes to the end of the queue too; one that fails
+ * does not.
  * @param channelNumber - Channel
  * @param mode - Repeat mode
  */
@@ -563,7 +570,8 @@ export const shuffleQueue = (
 /**
  * Adds a pause between items on a channel.
  * @param channelNumber - Channel
- * @param gapMs - Silence between items in milliseconds (0 for none)
+ * @param gapMs - Silence between items in milliseconds (0 for none, at most 2147483647: the
+ * longest a browser timer can wait)
  */
 export const setChannelGap = (channelNumber: number, gapMs: number): void =>
   onQueue.setChannelGap(getDefaultAudioQueue(), channelNumber, gapMs);
@@ -758,7 +766,8 @@ export const offAudioComplete = (channelNumber?: number, callback?: AudioComplet
   onQueue.offAudioComplete(getDefaultAudioQueue(), channelNumber, callback);
 
 /**
- * Listens for pauses on a channel.
+ * Listens for pauses on a channel. Pause and resume events are about the current item: a paused
+ * channel that is stopped or runs out of items fires `complete`, not `resume`.
  * @param channelNumber - Channel
  * @param callback - Listener, called with the channel number and playback information
  * @returns Function that removes this listener
@@ -775,7 +784,8 @@ export const offAudioPause = (channelNumber?: number, callback?: AudioPauseCallb
   onQueue.offAudioPause(getDefaultAudioQueue(), channelNumber, callback);
 
 /**
- * Listens for resumes on a channel.
+ * Listens for resumes on a channel: resumeChannel and its variants, the browser or OS resuming
+ * playback, and a skip or an `interrupt` on a paused channel (which play the next item).
  * @param channelNumber - Channel
  * @param callback - Listener, called with the channel number and playback information
  * @returns Function that removes this listener

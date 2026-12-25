@@ -46,7 +46,8 @@ export interface ChannelStore {
   getSnapshot: () => ChannelState;
   /**
    * Calls `listener` with the current state right away, then on every change (Svelte's store
-   * contract; React ignores the argument).
+   * contract; React ignores the argument). A listener that throws on a change is reported to the
+   * queue's logger and does not keep the change from the other listeners.
    */
   subscribe: (listener: ChannelStateListener) => Unsubscribe;
 }
@@ -122,7 +123,15 @@ export const createChannelStore = (channelNumber: number = 0, queue?: AudioQueue
   };
 
   const notify = keepAcrossReset((): void => {
-    if (refresh()) listeners.forEach((listener) => listener(state));
+    if (!refresh()) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener(state);
+      } catch (error) {
+        // One subscriber that throws must not keep the state from the others.
+        getQueueConfig(source()).logger?.error('audioq: error in channel store subscriber', error);
+      }
+    }
   });
 
   return {

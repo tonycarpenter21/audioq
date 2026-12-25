@@ -144,6 +144,21 @@ describe('connectMediaSession', () => {
     expect(getQueueLength(queue, 2)).toBe(0);
   });
 
+  test('previous restarts a segment at its own start, and seeks stay inside it', async () => {
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/episode.mp3', 0, { endAt: 40000, startAt: 30000 });
+    await flush();
+    audioAt(0).duration = 60;
+    audioAt(0).tick(35);
+    action(session, 'previoustrack');
+    expect(audioAt(0).currentTime).toBe(30);
+    action(session, 'seekto', { seekTime: 5 });
+    expect(audioAt(0).currentTime).toBe(30);
+    action(session, 'seekbackward');
+    expect(audioAt(0).currentTime).toBe(30);
+  });
+
   test('pause pauses every playing channel, and play resumes only those', async () => {
     const session = installSession();
     connectMediaSession({ queue });

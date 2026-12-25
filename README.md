@@ -151,6 +151,8 @@ seekBy(0, -15000); // back 15 seconds
 seekTo(0, 60000); // jump to 1:00
 ```
 
+`startAt` is only where playback begins: the listener can seek back before it.
+
 Sleep timer and scheduled playback need no API: use a timer.
 
 ```ts
@@ -173,9 +175,12 @@ for (const entry of getHistory(0)) {
 clearHistory(0);
 ```
 
-`'one'` replays the current item, `'all'` moves each item that finishes to the end of the queue
-so the whole queue repeats. History keeps the last `historySize` items per channel (20 by
-default).
+`'one'` replays the current item, `'all'` moves each item that ends or is skipped
+(`stopCurrentAudioInChannel`, the lock screen's next button) to the end of the queue so the whole
+queue repeats; an item that fails leaves the rotation, and stopping the channel clears it. History
+keeps the last `historySize` items per channel (20 by default). `playedMs` is the audio that was
+heard, in milliseconds of the file, not the position reached: `startAt` and seeks are not counted,
+and every pass of a loop is.
 
 ## Sprites, cues and crossfades
 
@@ -193,10 +198,16 @@ await sfx.play('engine', 3); // loops its segment until stopped
 await queueAudio('/voice/all-lines.mp3', 1, { endAt: 4200, startAt: 3000 });
 ```
 
+An item with `endAt` is a segment: `seekTo` and `seekBy` stay between its `startAt` and `endAt`
+(so `seekTo(channel, 0)` restarts it at its own start), and `progress` runs from 0 at `startAt` to
+1 at `endAt`. `currentTime` and `duration` stay positions in the file, like `startAt`, `endAt`,
+cue times and the position you pass to `seekTo`.
+
 **Cues** fire events at moments in a track: captions, karaoke lyrics, lip-sync, or visuals. A cue
 with `endMs` fires when playback enters it (`active: true`) and leaves it (`active: false`); a
 cue without `endMs` fires once. Cues fire on time (not just when the browser reports progress),
-and follow seeks.
+and follow seeks: seeking onto a point cue, forward or back, fires it. Point cues before `startAt`
+do not fire when playback starts there.
 
 ```ts
 onAudioCue(1, ({ active, cue }) => {
@@ -219,6 +230,11 @@ const vtt = await (await fetch('/captions/intro.vtt')).text();
 await queueAudio('/voice/intro.mp3', 1, { cues: parseWebVtt(vtt) });
 console.log(parseVttTimestamp('01:02.500')); // 62500
 ```
+
+`parseWebVtt` reads the files browsers read (cues with or without identifiers or blank lines
+between them; comments, styles, regions and cue settings are skipped). Cue text is kept as
+written, like `VTTCue.text`: tags such as `<v Ana>` and entities such as `&amp;` are not
+interpreted, so show it as text or convert it yourself rather than inserting it as HTML.
 
 **Crossfade** overlaps consecutive items: near the end of each item the next starts and fades in
 while the current one fades out (at most half of an item's length). iOS ignores element volume,
@@ -370,7 +386,9 @@ clearVolumeDucking();
 Every `on*` function returns an unsubscribe function, which removes only that listener (ideal for
 React effects). `off*(channel)` removes every listener of that kind on a channel, and
 `off*(channel, callback)` removes one. `onAudioProgress` reports the position as it moves, and
-also fires when the current item's volume, muting or speed changes.
+also fires when the current item's volume, muting or speed changes. Skipping or interrupting on a
+paused channel plays the next item and fires `onAudioResume` for it; a paused channel that is
+stopped or runs out of items fires `onAudioComplete` only.
 
 ```ts
 const offStart = onAudioStart(0, (info) => console.log('started', info.fileName, info.duration));
@@ -446,8 +464,9 @@ function NowPlaying() {
 
 `preloadAudio` downloads files into memory, so they start instantly, keep working offline and
 seek without the server's Range support (handy for sprites). Items queued with a preloaded URL
-play from memory automatically. It never rejects; each result says whether it worked, and a file
-that failed still plays from the network.
+play from memory automatically. It never rejects; each result's `ok` says whether the file is in
+memory (false too for a file released, or a queue destroyed, before the download arrived), and a
+file that failed still plays from the network.
 
 ```ts
 const results = await preloadAudio(['/sfx/sprite.mp3', '/music/level-1.mp3']);

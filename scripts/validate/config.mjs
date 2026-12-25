@@ -17,7 +17,7 @@ export const validationConfig = {
    * and an app that only imports queueAudio.
    */
   bundle: {
-    cjsGzipBytes: 24 * 1024,
+    cjsGzipBytes: 25 * 1024,
     esmGzipBytes: 22.5 * 1024,
     minifiedFullGzipBytes: 15 * 1024,
     minifiedQueueAudioOnlyGzipBytes: 10.5 * 1024

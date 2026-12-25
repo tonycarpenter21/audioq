@@ -786,6 +786,19 @@ describe('autoplay blocking', () => {
     expect(audioAt(0).playCalls).toBe(plays);
   });
 
+  test('the blocked error reports how many items wait behind the blocked one', async () => {
+    FakeAudio.defaultPlayBehavior = 'not-allowed';
+    const queue = setup();
+    const errors = jest.fn();
+    onAudioError(queue, 0, errors);
+    // Queued in one go, so all three are there when the browser refuses the first.
+    void queueAudio(queue, '/a.mp3');
+    void queueAudio(queue, '/b.mp3');
+    await queueAudio(queue, '/c.mp3');
+    await flush();
+    expect(callArg(errors)).toMatchObject({ fileName: 'a.mp3', remainingInQueue: 2 });
+  });
+
   test('unlockAudio retries blocked channels from your own handler', async () => {
     FakeAudio.defaultPlayBehavior = 'not-allowed';
     const queue = setup();
@@ -1119,6 +1132,69 @@ describe('stopping and destroying', () => {
     await advance(100000, 10000);
     expect(audio.playCalls).toBe(plays);
     expect(audio.paused).toBe(true);
+  });
+
+  test('destroyChannel also stops what a complete listener queues while the channel stops', async () => {
+    const queue = setup();
+    let next: Awaited<ReturnType<typeof queueAudio>> | undefined;
+    // A playlist that advances itself: when a track completes, the next one is queued.
+    onAudioComplete(queue, 0, () => {
+      void queueAudio(queue, '/next.mp3').then((handle) => (next = handle));
+    });
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await destroyChannel(queue, 0);
+    await flush();
+    expect(getQueueSnapshot(queue, 0)).toBeNull();
+    expect(FakeAudio.instances.filter((audio) => audio.src !== '' && !audio.paused)).toEqual([]);
+    await expect(next?.finished).resolves.toBe('stopped');
+  });
+
+  test('destroyAllChannels also stops what complete listeners queue, on any channel', async () => {
+    const queue = setup();
+    onAudioComplete(queue, 0, () => void queueAudio(queue, '/next.mp3', 0));
+    // Channel 0 is already destroyed when this one queues on it.
+    onAudioComplete(queue, 1, () => void queueAudio(queue, '/again.mp3', 0));
+    await queueAudio(queue, '/a.mp3', 0);
+    await queueAudio(queue, '/b.mp3', 1);
+    await flush();
+    await destroyAllChannels(queue);
+    await flush();
+    expect(getQueueLength(queue, 0)).toBe(0);
+    expect(getQueueLength(queue, 1)).toBe(0);
+    expect(FakeAudio.instances.filter((audio) => audio.src !== '' && !audio.paused)).toEqual([]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('skipping on a paused channel plays the next item and fires resume for it', async () => {
+    const queue = setup();
+    const events: string[] = [];
+    onAudioPause(queue, 0, (_channel, info) => events.push(`pause ${info.fileName}`));
+    onAudioResume(queue, 0, (_channel, info) => events.push(`resume ${info.fileName}`));
+    await queueAudio(queue, '/a.mp3');
+    await queueAudio(queue, '/b.mp3');
+    await flush();
+    await pauseChannel(queue);
+    await stopCurrentAudioInChannel(queue);
+    await flush();
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(getCurrentAudioInfo(queue)?.isPlaying).toBe(true);
+    expect(events).toEqual(['pause a.mp3', 'resume b.mp3']);
+  });
+
+  test('skipping the last item of a paused channel fires complete, not resume', async () => {
+    const queue = setup();
+    const resumes = jest.fn();
+    const completes = jest.fn();
+    onAudioResume(queue, 0, resumes);
+    onAudioComplete(queue, 0, completes);
+    await queueAudio(queue, '/a.mp3');
+    await flush();
+    await pauseChannel(queue);
+    await stopCurrentAudioInChannel(queue);
+    expect(isChannelPaused(queue)).toBe(false);
+    expect(completes).toHaveBeenCalledTimes(1);
+    expect(resumes).not.toHaveBeenCalled();
   });
 });
 
@@ -1975,6 +2051,17 @@ describe('Web Audio routing', () => {
       await queueAudio(queue, 'https://cdn.other.com/b.mp3', 1, { crossOrigin: 'anonymous' });
       setChannelPan(queue, 1, 1);
       expect(context().panners[0]?.pan.value).toBe(1);
+    });
+
+    test('the cross-origin warning is given once per item, not on every volume step', async () => {
+      const warn = jest.fn();
+      const queue = setup({ logger: { error: jest.fn(), warn }, webAudio: 'auto' });
+      setChannelPan(queue, 0, -1);
+      await queueAudio(queue, 'https://cdn.other.com/a.mp3');
+      await flush();
+      void setChannelVolume(queue, 0, 0.2, 500);
+      await advance(600);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
 
     test("webAudio 'off' never routes", async () => {

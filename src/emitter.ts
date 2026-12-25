@@ -19,6 +19,8 @@ export class Emitter<Events extends object> {
 
   /**
    * @param onListenerError - Called when a listener throws; the error never reaches the emitter
+   * @param onEmit - Called with every event before its listeners (the debug log); an error it
+   * throws is reported like a listener's
    */
   constructor(
     private readonly onListenerError: (error: unknown) => void,
@@ -114,7 +116,11 @@ export class Emitter<Events extends object> {
    * @param payload - Value passed to listeners
    */
   emit<K extends keyof Events>(event: K, channel: number, payload: Events[K]): void {
-    this.onEmit?.(event, channel, payload);
+    try {
+      this.onEmit?.(event, channel, payload);
+    } catch (error) {
+      this.onListenerError(error);
+    }
     const set = this.listeners.get(event);
     if (!set || set.size === 0) return;
     for (const registration of [...set] as Registration<Events[K]>[]) {
