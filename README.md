@@ -3,7 +3,7 @@
 Queue audio files on independent channels in the browser: play them in order, pause and resume
 with fades, duck background audio under a voice-over, and react to events. Playlists, audio
 sprites, captions, crossfades, preloading, lock-screen controls and visualizer data are built in,
-and it handles autoplay blocking and iOS quirks for you. Zero dependencies, about 14 KB minified
+and it handles autoplay blocking and iOS quirks for you. Zero dependencies, about 15 KB minified
 and gzipped (9 KB for `queueAudio` alone), TypeScript types included.
 
 - 🎵 [Demo](https://tonycarpenter21.github.io/audio-queue-demo/queue-management)
@@ -254,12 +254,29 @@ and in the browser's media hub, using the item's `metadata` (title, artist, albu
 wires up their play, pause, stop, next, previous and seek buttons. It is a separate function, so
 apps that do not use it do not ship it.
 
-The operating system shows one set of controls for all of a page's audio, so pause pauses every
-playing channel, and play resumes the channels it paused (channels your app paused stay paused).
-When the controls paused nothing, play resumes the connected channel. Stop clears the connected
-channel's queue and pauses the other channels. Seek, next and previous act on the connected
-channel, and the controls show "playing" while any channel plays. While the connected channel is
-empty, the item of a channel that is still playing is shown.
+The operating system shows one set of controls for all of a page's audio, so the controls act
+on the whole queue. The connected channel (`channel`, 0 by default) is the one shown first:
+
+- **Pause** pauses every channel.
+- **Play** resumes the channels the controls paused, and the channels the browser or operating
+  system paused (a phone call, unplugged headphones) or whose resume never started. Channels your
+  app paused stay paused. When there is no such channel, play resumes the connected channel.
+- **Stop** clears the connected channel's queue and pauses the other channels, as pause does.
+- **Seek, next and previous** act on the connected channel.
+- **The item shown** is the connected channel's while that channel plays. Otherwise it is the
+  item of a channel that plays (the lowest-numbered one), otherwise the connected channel's paused
+  item, otherwise the item of a channel that play would resume.
+- **The state shown** is "playing" while any channel plays: a channel that has an item and is not
+  paused, also while it loads, waits between two items or is resuming. It is "paused" while an
+  item is shown and nothing plays, and "none" when no item is shown: every channel is empty, or
+  the connected channel is empty and your app paused the others itself.
+
+The position is shown for an item with a known length (not for a live stream). An item whose
+artwork address the browser rejects is shown without artwork.
+
+A page has one media session, so one connection is live at a time: connecting again, for another
+channel or another queue, replaces the earlier connection, and the earlier connection's
+disconnect function then does nothing. A `channel` the queue does not have throws a `RangeError`.
 
 ```ts
 const disconnect = connectMediaSession({ channel: 0, seekOffsetMs: 15000 });

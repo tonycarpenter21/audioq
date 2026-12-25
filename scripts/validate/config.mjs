@@ -19,7 +19,7 @@ export const validationConfig = {
   bundle: {
     cjsGzipBytes: 25 * 1024,
     esmGzipBytes: 22.5 * 1024,
-    minifiedFullGzipBytes: 15 * 1024,
+    minifiedFullGzipBytes: 15.5 * 1024,
     minifiedQueueAudioOnlyGzipBytes: 10.5 * 1024
   },
 

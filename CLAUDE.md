@@ -36,7 +36,8 @@ npm run knip           # unused files, exports and dependencies
 - The internal classes (`QueueEngine`, `Channel`, `Emitter`, `WebAudioEngine`) stay classes; the
   public API is functions.
 - Module-level state goes through `sharedValue` (`src/shared-state.ts`), so the ESM and CommonJS
-  builds of one version share it when an app loads both (default queue, preload memory). Its
+  builds of one version share it when an app loads both (default queue, preload memory, the
+  lock-screen connection). Its
   `VERSION` must equal package.json's (gate `package-metadata`).
 - Listeners that optional modules register are wrapped in `keepAcrossReset`
   (`src/kept-listeners.ts`): resets remove the app's listeners, not these.

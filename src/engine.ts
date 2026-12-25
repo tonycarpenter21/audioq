@@ -1710,6 +1710,13 @@ export class QueueEngine {
   }
 }
 
+/** Numbers of the channels of a queue that match, in ascending order. */
+const channelNumbersWhere = (queue: object, matches: (channel: Channel) => boolean): number[] =>
+  [...(queue as QueueEngine).channels.values()]
+    .filter(matches)
+    .map((channel) => channel.channelNumber)
+    .sort((a, b) => a - b);
+
 /**
  * The channels of a queue that something other than the app paused: the browser or OS paused the
  * element (a phone call, unplugged headphones, another app taking over the audio), or a resume
@@ -1722,7 +1729,32 @@ export class QueueEngine {
  * @internal
  */
 export const interruptedChannels = (queue: object): number[] =>
-  [...(queue as QueueEngine).channels.values()]
-    .filter((channel) => channel.interrupted)
-    .map((channel) => channel.channelNumber)
-    .sort((a, b) => a - b);
+  channelNumbersWhere(queue, (channel) => channel.interrupted);
+
+/**
+ * The channels of a queue whose pause is still fading out (pauseWithFade): they sound for a moment
+ * longer, but the app has already chosen to pause them. The lock-screen controls use it: their
+ * pause button pauses such a channel at once, and their play button leaves it paused.
+ * @param queue - A queue made with createAudioQueue()
+ * @returns Channel numbers in ascending order
+ * @internal
+ */
+export const fadingOutChannels = (queue: object): number[] =>
+  channelNumbersWhere(queue, (channel) => channel.pendingPause);
+
+/**
+ * Listens for an event on every channel of a queue, including channels that are first used, or
+ * first allowed by a larger `maxChannels`, after the call. Removing a channel's listeners
+ * (`off*` without a callback, destroyChannel) leaves this listener in place; destroyAllChannels
+ * removes it unless it is marked with keepAcrossReset. For audioq's own optional modules.
+ * @param queue - A queue made with createAudioQueue()
+ * @param event - Event name
+ * @param callback - Listener, called with the event's payload
+ * @returns Function that removes this listener
+ * @internal
+ */
+export const onEveryChannel = <K extends keyof QueueEvents>(
+  queue: object,
+  event: K,
+  callback: (payload: QueueEvents[K]) => void
+): Unsubscribe => (queue as QueueEngine).emitter.on(event, undefined, callback);
