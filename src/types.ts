@@ -236,7 +236,11 @@ export interface QueueConfig {
   prefetchCount: number;
   /** Log a warning when a queue limit is hit. */
   showQueueWarnings: boolean;
-  /** When to use the Web Audio API for volume. `auto` uses it on iOS for same-origin sources. */
+  /**
+   * When to use the Web Audio API for volume. `auto` uses it on iOS, for a sound it may route
+   * (same origin, CORS or preloaded), while the sound's volume is between 0 and 1 or its channel is
+   * panned or analyzed.
+   */
   webAudio: WebAudioMode;
 }
 
@@ -450,7 +454,7 @@ export interface PreloadResult {
   error?: Error | undefined;
   /** Whether the file is now in memory. */
   ok: boolean;
-  /** The resolved URL. */
+  /** The resolved URL (an empty source stays empty). */
   src: string;
 }
 

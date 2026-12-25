@@ -134,7 +134,8 @@ export const stopAllAudioInChannel = (channelNumber?: number): Promise<void> =>
 export const stopAllAudio = (): Promise<void> => onQueue.stopAllAudio(getDefaultAudioQueue());
 
 /**
- * Stops a channel, removes its listeners and forgets its settings. Lock-screen controls
+ * Stops a channel, removes its listeners and forgets its settings. Anything a listener queues
+ * on the channel while it stops is stopped and released too. Lock-screen controls
  * (connectMediaSession) and channel stores keep following it.
  * @param channelNumber - Channel (defaults to 0)
  */
@@ -144,7 +145,8 @@ export const destroyChannel = (channelNumber?: number): Promise<void> =>
 /**
  * Destroys every channel, removes all listeners (lock-screen controls and channel stores keep
  * following the queue), resets global volume, muting and ducking, releases
- * preloaded files, and closes the shared AudioContext. The queue can still be used afterwards.
+ * preloaded files, and closes the shared AudioContext. Anything a listener queues while the
+ * channels stop is stopped and released too. The queue can still be used afterwards.
  */
 export const destroyAllChannels = (): Promise<void> =>
   onQueue.destroyAllChannels(getDefaultAudioQueue());
@@ -230,7 +232,9 @@ export const pauseChannel = (channelNumber?: number): Promise<void> =>
   onQueue.pauseChannel(getDefaultAudioQueue(), channelNumber);
 
 /**
- * Resumes a paused channel. Resolves once the browser has accepted or refused playback.
+ * Resumes a paused channel. Resolves once the browser has accepted or refused playback, or
+ * after `loadTimeoutMs` if it has not answered by then (with `loadTimeoutMs: 0` it waits for the
+ * browser's answer).
  * @param channelNumber - Channel (defaults to 0)
  */
 export const resumeChannel = (channelNumber?: number): Promise<void> =>

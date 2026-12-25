@@ -145,6 +145,26 @@ describe('connectMediaSession', () => {
     expect(debug).not.toHaveBeenCalled();
   });
 
+  test('shows a first item while it loads, before it starts', async () => {
+    FakeAudio.defaultPlayBehavior = 'hang'; // still loading
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/a.mp3', 0, { metadata: { title: 'A' } });
+    await flush();
+    expect(getCurrentAudioInfo(queue)?.isLoading).toBe(true);
+    expect(session.metadata?.init.title).toBe('A');
+    expect(session.playbackState).toBe('playing');
+  });
+
+  test('shows a first item that waits for a user gesture', async () => {
+    FakeAudio.defaultPlayBehavior = 'not-allowed';
+    const session = installSession();
+    connectMediaSession({ queue });
+    await queueAudio(queue, '/a.mp3', 0, { metadata: { title: 'A' } });
+    await flush();
+    expect(session.metadata?.init.title).toBe('A');
+  });
+
   test('shows an item when it starts, before it reports any progress', async () => {
     FakeAudio.defaultPlayBehavior = 'resolve-silently'; // the test fires the element's events
     const session = installSession();

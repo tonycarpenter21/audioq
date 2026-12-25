@@ -231,7 +231,8 @@ export async function stopAllAudio(queue: AudioQueue): Promise<void> {
 }
 
 /**
- * Stops a channel, removes its listeners and forgets its settings. Lock-screen controls
+ * Stops a channel, removes its listeners and forgets its settings. Anything a listener queues
+ * on the channel while it stops is stopped and released too. Lock-screen controls
  * (connectMediaSession) and channel stores keep following it.
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel (defaults to 0)
@@ -244,7 +245,8 @@ export async function destroyChannel(queue: AudioQueue, channelNumber: number = 
 /**
  * Destroys every channel, removes all listeners (lock-screen controls and channel stores keep
  * following the queue), resets global volume, muting and ducking, releases
- * preloaded files, and closes the shared AudioContext. The queue can still be used afterwards.
+ * preloaded files, and closes the shared AudioContext. Anything a listener queues while the
+ * channels stop is stopped and released too. The queue can still be used afterwards.
  * @param queue - Queue made with createAudioQueue()
  */
 export async function destroyAllChannels(queue: AudioQueue): Promise<void> {
@@ -398,7 +400,9 @@ export async function pauseChannel(queue: AudioQueue, channelNumber: number = 0)
 }
 
 /**
- * Resumes a paused channel. Resolves once the browser has accepted or refused playback.
+ * Resumes a paused channel. Resolves once the browser has accepted or refused playback, or
+ * after `loadTimeoutMs` if it has not answered by then (with `loadTimeoutMs: 0` it waits for the
+ * browser's answer).
  * @param queue - Queue made with createAudioQueue()
  * @param channelNumber - Channel (defaults to 0)
  */

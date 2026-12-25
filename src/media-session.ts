@@ -180,9 +180,9 @@ const setHandler = (
  *   a channel that plays (the lowest-numbered one); otherwise the connected channel's paused item;
  *   otherwise the item of a channel that play would resume.
  * - **The state shown** is "playing" while any channel plays (a channel that has an item and is
- *   not paused, also while it loads or waits between two items), "paused" while an item is shown
- *   and nothing plays, and "none" when no item is shown: every channel is empty, or the connected
- *   channel is empty and your app paused the others itself.
+ *   not paused, also while it loads, waits between two items or is resuming), "paused" while an
+ *   item is shown and nothing plays, and "none" when no item is shown: every channel is empty, or
+ *   the connected channel is empty and your app paused the others itself.
  *
  * A page has one media session, so one connection is live at a time: connecting again (for
  * another channel or another queue) replaces the earlier connection, whose disconnect function
@@ -191,7 +191,8 @@ const setHandler = (
  * Does nothing (and returns a no-op) where the Media Session API is unavailable.
  * @param options - Channel, queue and seek distance
  * @returns Function that disconnects the controls again
- * @throws RangeError when `channel` is not a channel number of the queue
+ * @throws RangeError when `channel` is not a channel number of the queue (checked where the
+ *   Media Session API exists)
  * @example
  * ```typescript
  * const disconnect = connectMediaSession({ channel: 0 });
@@ -349,7 +350,9 @@ const followAllChannels = (connection: Connection, showState: () => void): Unsub
     });
     showState();
   });
-  return (['start', 'pause', 'progress', 'resume', 'complete'] as const).map((event) =>
-    onEveryChannel(queue, event, follow)
+  // queuechange covers an item that is queued but has not started yet (loading, or waiting for a
+  // user gesture): none of the other events fires for it.
+  return (['queuechange', 'start', 'pause', 'progress', 'resume', 'complete'] as const).map(
+    (event) => onEveryChannel(queue, event, follow)
   );
 };

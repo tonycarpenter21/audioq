@@ -276,7 +276,8 @@ artwork address the browser rejects is shown without artwork.
 
 A page has one media session, so one connection is live at a time: connecting again, for another
 channel or another queue, replaces the earlier connection, and the earlier connection's
-disconnect function then does nothing. A `channel` the queue does not have throws a `RangeError`.
+disconnect function then does nothing. A `channel` the queue does not have throws a `RangeError`
+(where the browser has the Media Session API; elsewhere connecting does nothing).
 
 ```ts
 const disconnect = connectMediaSession({ channel: 0, seekOffsetMs: 15000 });
@@ -534,9 +535,9 @@ handler instead:
 button.addEventListener('click', () => unlockAudio());
 ```
 
-`resumeChannel` (and the lock-screen play button) tries a blocked item again as well. A resume
-the browser refuses for the same reason (one made by a timer, for example) reports
-`AutoplayBlocked` and leaves the channel paused, so the next resume starts it.
+`resumeChannel` (and the lock-screen play button, for the connected channel) tries a blocked item
+again as well. A resume the browser refuses for the same reason (one made by a timer, for example)
+reports `AutoplayBlocked` and leaves the channel paused, so the next resume starts it.
 
 ## iOS and Web Audio
 
@@ -577,19 +578,19 @@ All Web Audio routing shares one `AudioContext`, closed by `destroyAllChannels()
 
 `createAudioQueue(config)` and `setQueueConfig(config)` accept:
 
-| Option                | Default   | Description                                                                                                                 |
-| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `debug`               | `false`   | Log every event (except progress) via `logger.debug`.                                                                       |
-| `defaultMaxQueueSize` | unlimited | Items per channel, including the playing one.                                                                               |
-| `dropOldestWhenFull`  | `false`   | Drop the oldest waiting item instead of rejecting a new one.                                                                |
-| `historySize`         | `20`      | Finished items remembered per channel for `getHistory`.                                                                     |
-| `loadTimeoutMs`       | `15000`   | Skip an item that has not started after this long (0 disables). A resume that has not started by then reports paused again. |
-| `logger`              | `console` | Where warnings go; `null` silences the library.                                                                             |
-| `maxChannels`         | `64`      | Number of channels (`MAX_CHANNELS`).                                                                                        |
-| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible (or when the option is switched off).                                   |
-| `prefetchCount`       | `1`       | Waiting items to preload ahead of the current one (not on iOS).                                                             |
-| `showQueueWarnings`   | `true`    | Warn when a queue limit is reached.                                                                                         |
-| `webAudio`            | `'auto'`  | `'auto'`, `'force'` or `'off'` (see iOS).                                                                                   |
+| Option                | Default   | Description                                                                                                           |
+| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `debug`               | `false`   | Log every event (except progress) via `logger.debug`.                                                                 |
+| `defaultMaxQueueSize` | unlimited | Items per channel, including the playing one.                                                                         |
+| `dropOldestWhenFull`  | `false`   | Drop the oldest waiting item instead of rejecting a new one.                                                          |
+| `historySize`         | `20`      | Finished items remembered per channel for `getHistory`.                                                               |
+| `loadTimeoutMs`       | `15000`   | Skip an item that has not started after this long, and pause a resume that has not started by then (0 disables both). |
+| `logger`              | `console` | Where warnings go; `null` silences the library.                                                                       |
+| `maxChannels`         | `64`      | Number of channels (`MAX_CHANNELS`).                                                                                  |
+| `pauseWhenHidden`     | `false`   | Pause while the page is hidden, resume when visible (or when the option is switched off).                             |
+| `prefetchCount`       | `1`       | Waiting items to preload ahead of the current one (not on iOS).                                                       |
+| `showQueueWarnings`   | `true`    | Warn when a queue limit is reached.                                                                                   |
+| `webAudio`            | `'auto'`  | `'auto'`, `'force'` or `'off'` (see iOS).                                                                             |
 
 ### Debugging
 

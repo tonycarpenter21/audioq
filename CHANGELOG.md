@@ -23,7 +23,8 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
   queued, one `AutoplayBlocked` error is reported, and playback starts on the next pointer or key
   press. `unlockAudio()` does the same from your own handler. A resume the browser refuses for the
   same reason reports `AutoplayBlocked` and leaves the channel paused; `resumeChannel` (and the
-  lock-screen play button) also tries an item that is still waiting for a gesture. The error
+  lock-screen play button, for the connected channel) also tries an item that is still waiting
+  for a gesture. The error
   reports how many items wait behind the blocked one.
 - **Load timeout** (`loadTimeoutMs`, default 15s): an item that never starts is skipped with a
   `Timeout` error instead of stalling the channel forever. A resume, with or without a fade,
@@ -105,7 +106,6 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
 - `npm run validate:all`: validation gates (formatting, spelling, lint, types, tests, build,
   bundle size, API, examples, consumers of the packed tarball) with reports in
   `.validation-reports/`, run by CI on every push and pull request (Node 20, 22 and 24).
-
 - The debug log (`debug: true`) also records lock-screen button presses and pauses or plays
   the browser or OS made by itself.
 - Volume transitions (`setChannelVolume` with a duration, `transitionVolume`) wait while their
@@ -113,6 +113,7 @@ top-level functions keeps working; see [MIGRATION.md](MIGRATION.md) for the brea
 - **`setChannelWebAudio(channel, mode)`** / `getChannelWebAudio(channel)`: `'auto'`, `'force'` or
   `'off'` per channel, overriding `webAudio`. On iOS, `'force'` gives smooth fades from the start
   (silent while locked) and `'off'` keeps lock-screen playback (no volume control).
+
 ### Fixed
 - Errors were handled twice per failure, scheduling duplicate retries; a failing *waiting* item
   was played on top of the current one and could evict the healthy current item; retries kept
